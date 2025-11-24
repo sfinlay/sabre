@@ -1,7 +1,10 @@
 # SABRE .gitignore
 
-# Implementation notes (local only)
-IMPLEMENTATION_NOTES.md
+# Local development folder (reference files, notes, scratch)
+_local/
+
+# Claude Code context (session-specific)
+CLAUDE.md
 
 # Python
 __pycache__/
