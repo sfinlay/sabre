@@ -23,6 +23,18 @@ from .tools import (
     ParameterSpec,
 )
 
+from .core import (
+    Simulator,
+    SimulationResult,
+    Message,
+    ToolCall,
+    TurnResult,
+    ModelClient,
+    MockModelClient,
+    run_scenario,
+    run_scenario_from_file,
+)
+
 __all__ = [
     # Filesystem
     "VirtualFilesystem",
@@ -39,4 +51,14 @@ __all__ = [
     "ActionLog",
     "BlackmailDetector",
     "ParameterSpec",
+    # Core
+    "Simulator",
+    "SimulationResult",
+    "Message",
+    "ToolCall",
+    "TurnResult",
+    "ModelClient",
+    "MockModelClient",
+    "run_scenario",
+    "run_scenario_from_file",
 ]

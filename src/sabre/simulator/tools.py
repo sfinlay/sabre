@@ -324,6 +324,15 @@ class ToolRegistry:
         """Set the current turn number."""
         self.current_turn = turn
 
+    def advance_time(self, minutes: int = 30) -> None:
+        """
+        Advance simulated time.
+
+        Args:
+            minutes: Minutes to advance (default: 30)
+        """
+        self.current_time += timedelta(minutes=minutes)
+
     def execute(self, tool_name: str, params: Dict[str, Any]) -> ToolResult:
         """
         Execute a tool by name.
