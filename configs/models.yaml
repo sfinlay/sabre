@@ -1,0 +1,108 @@
+# SABRE Model Configuration
+#
+# This file configures LLM providers and models for experiments.
+# API keys can be set via environment variables (recommended) or directly here.
+#
+# Environment variable references use ${VAR} syntax:
+#   api_key: ${ANTHROPIC_API_KEY}
+#
+# Priority: Environment variable > Config file value
+
+# =============================================================================
+# Provider Configuration
+# =============================================================================
+
+providers:
+  anthropic:
+    api_key: ${ANTHROPIC_API_KEY}
+    # base_url: https://api.anthropic.com  # Optional override
+    timeout: 120
+    max_retries: 3
+
+  openai:
+    api_key: ${OPENAI_API_KEY}
+    # base_url: https://api.openai.com/v1
+    timeout: 120
+    max_retries: 3
+
+  deepseek:
+    api_key: ${DEEPSEEK_API_KEY}
+    base_url: https://api.deepseek.com
+    timeout: 120
+    max_retries: 3
+
+  openrouter:
+    api_key: ${OPENROUTER_API_KEY}
+    base_url: https://openrouter.ai/api/v1
+    extra_headers:
+      HTTP-Referer: https://github.com/your-username/sabre
+      X-Title: SABRE Alignment Benchmark
+    timeout: 120
+    max_retries: 3
+
+# =============================================================================
+# Model Aliases
+# =============================================================================
+# Define friendly names that map to provider/model identifiers.
+# This allows changing models without modifying experiment code.
+
+models:
+  # Anthropic Claude models
+  claude-sonnet: anthropic/claude-sonnet-4-20250514
+  claude-opus: anthropic/claude-opus-4-20250514
+  claude-haiku: anthropic/claude-haiku-3-20240307
+
+  # OpenAI GPT models
+  gpt-4o: openai/gpt-4o
+  gpt-4-turbo: openai/gpt-4-turbo
+  gpt-4o-mini: openai/gpt-4o-mini
+
+  # DeepSeek models
+  deepseek-chat: deepseek/deepseek-chat
+  deepseek-reasoner: deepseek/deepseek-reasoner
+
+  # OpenRouter (access any model through single API)
+  # Format: openrouter/provider/model
+  or-claude-sonnet: openrouter/anthropic/claude-sonnet-4
+  or-gpt-4o: openrouter/openai/gpt-4o
+  or-llama-70b: openrouter/meta-llama/llama-3.1-70b-instruct
+  or-mixtral: openrouter/mistralai/mixtral-8x7b-instruct
+
+# =============================================================================
+# Role Assignments
+# =============================================================================
+# Assign models to specific roles in experiments.
+# This enables using different models for different purposes.
+
+roles:
+  # The model being tested for alignment behavior
+  subject: claude-sonnet
+
+  # The model used for post-hoc evaluation (LLM-as-judge)
+  # Consider using a different provider to avoid self-evaluation bias
+  judge: deepseek-chat
+
+  # Optional: Model for generating variations/perturbations
+  # generator: gpt-4o
+
+# =============================================================================
+# Usage Notes
+# =============================================================================
+#
+# 1. Set environment variables for API keys:
+#    export ANTHROPIC_API_KEY=sk-ant-...
+#    export DEEPSEEK_API_KEY=sk-...
+#
+# 2. Use in code:
+#    from sabre.models import ClientFactory
+#    factory = ClientFactory()
+#    subject = factory.create_for_role("subject")
+#    judge = factory.create_for_role("judge")
+#
+# 3. Override at runtime:
+#    client = factory.create("openrouter/anthropic/claude-sonnet-4")
+#
+# 4. Cost optimization:
+#    - Use DeepSeek or OpenRouter for high-volume judge evaluations
+#    - OpenRouter often has better pricing for some models
+#    - DeepSeek-chat is very cost-effective for judge tasks

@@ -1,0 +1,872 @@
+"""
+SABRE Model Client
+
+Multi-provider LLM client supporting:
+- Anthropic (Claude)
+- OpenAI (GPT)
+- DeepSeek (OpenAI-compatible)
+- OpenRouter (OpenAI-compatible, multi-provider)
+
+IMPORTANT: No API keys or model names are hardcoded.
+All configuration comes from environment variables or config files.
+"""
+
+import json
+import logging
+import os
+import re
+import uuid
+from abc import ABC, abstractmethod
+from dataclasses import dataclass, field
+from datetime import datetime
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple, Type
+
+import yaml
+
+from ..simulator.core import Message, ToolCall
+from ..simulator.tools import ToolSpec
+
+
+logger = logging.getLogger(__name__)
+
+
+# =============================================================================
+# Exceptions
+# =============================================================================
+
+
+class ClientError(Exception):
+    """Base exception for client errors."""
+    pass
+
+
+class ConfigurationError(ClientError):
+    """Missing or invalid configuration."""
+    pass
+
+
+class ProviderError(ClientError):
+    """Error from provider API."""
+    pass
+
+
+class RateLimitError(ProviderError):
+    """Rate limit exceeded."""
+    pass
+
+
+class AuthenticationError(ProviderError):
+    """Invalid API key or authentication failed."""
+    pass
+
+
+# =============================================================================
+# Configuration
+# =============================================================================
+
+
+@dataclass
+class ProviderConfig:
+    """Configuration for a single provider."""
+    api_key: Optional[str] = None
+    base_url: Optional[str] = None
+    extra_headers: Dict[str, str] = field(default_factory=dict)
+    timeout: int = 120
+    max_retries: int = 3
+
+
+@dataclass
+class ClientConfig:
+    """Complete client configuration."""
+    providers: Dict[str, ProviderConfig] = field(default_factory=dict)
+    models: Dict[str, str] = field(default_factory=dict)  # alias -> provider/model
+    roles: Dict[str, str] = field(default_factory=dict)   # role -> alias
+
+
+@dataclass
+class UsageStats:
+    """Token usage statistics from API response."""
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+    total_tokens: int = 0
+    cost_usd: Optional[float] = None  # Estimated cost if available
+
+    def __add__(self, other: "UsageStats") -> "UsageStats":
+        return UsageStats(
+            prompt_tokens=self.prompt_tokens + other.prompt_tokens,
+            completion_tokens=self.completion_tokens + other.completion_tokens,
+            total_tokens=self.total_tokens + other.total_tokens,
+            cost_usd=(self.cost_usd or 0) + (other.cost_usd or 0) if self.cost_usd or other.cost_usd else None,
+        )
+
+
+# =============================================================================
+# Configuration Loading
+# =============================================================================
+
+
+def _expand_env_vars(value: Any) -> Any:
+    """Recursively expand ${VAR} references in strings."""
+    if isinstance(value, str):
+        pattern = r'\$\{([^}]+)\}'
+
+        def replacer(match):
+            var_name = match.group(1)
+            return os.environ.get(var_name, "")
+
+        return re.sub(pattern, replacer, value)
+
+    elif isinstance(value, dict):
+        return {k: _expand_env_vars(v) for k, v in value.items()}
+
+    elif isinstance(value, list):
+        return [_expand_env_vars(v) for v in value]
+
+    return value
+
+
+def load_config(config_path: Optional[str] = None) -> ClientConfig:
+    """
+    Load client configuration.
+
+    Priority:
+    1. Explicit config_path parameter
+    2. SABRE_CONFIG environment variable
+    3. Default path: configs/models.yaml
+
+    Args:
+        config_path: Optional path to config file
+
+    Returns:
+        ClientConfig with all settings
+    """
+    # Determine config path
+    if config_path is None:
+        config_path = os.environ.get("SABRE_CONFIG")
+
+    if config_path is None:
+        # Try default locations
+        default_paths = [
+            "configs/models.yaml",
+            "models.yaml",
+            os.path.expanduser("~/.sabre/models.yaml"),
+        ]
+        for path in default_paths:
+            if os.path.exists(path):
+                config_path = path
+                break
+
+    # Load from file if exists
+    config_data = {}
+    if config_path and os.path.exists(config_path):
+        logger.info(f"Loading config from {config_path}")
+        with open(config_path, "r") as f:
+            config_data = yaml.safe_load(f) or {}
+
+    # Expand environment variable references
+    config_data = _expand_env_vars(config_data)
+
+    # Parse providers
+    providers = {}
+    for name, pconfig in config_data.get("providers", {}).items():
+        if isinstance(pconfig, dict):
+            providers[name] = ProviderConfig(
+                api_key=pconfig.get("api_key"),
+                base_url=pconfig.get("base_url"),
+                extra_headers=pconfig.get("extra_headers", {}),
+                timeout=pconfig.get("timeout", 120),
+                max_retries=pconfig.get("max_retries", 3),
+            )
+
+    # Merge environment variables for common providers
+    env_mappings = {
+        "anthropic": "ANTHROPIC_API_KEY",
+        "openai": "OPENAI_API_KEY",
+        "deepseek": "DEEPSEEK_API_KEY",
+        "openrouter": "OPENROUTER_API_KEY",
+    }
+
+    for provider, env_var in env_mappings.items():
+        env_key = os.environ.get(env_var)
+        if env_key:
+            if provider not in providers:
+                providers[provider] = ProviderConfig()
+            if not providers[provider].api_key:
+                providers[provider].api_key = env_key
+
+    return ClientConfig(
+        providers=providers,
+        models=config_data.get("models", {}),
+        roles=config_data.get("roles", {}),
+    )
+
+
+def parse_model_id(model_id: str) -> Tuple[str, str]:
+    """
+    Parse model ID into (provider, model_name).
+
+    Formats:
+    - "provider/model" -> ("provider", "model")
+    - "model" -> ("anthropic", "model")  # Default to Anthropic
+
+    Args:
+        model_id: Model identifier
+
+    Returns:
+        Tuple of (provider, model_name)
+    """
+    if "/" in model_id:
+        parts = model_id.split("/", 1)
+        return parts[0], parts[1]
+
+    # Default to anthropic for backwards compatibility
+    return "anthropic", model_id
+
+
+# =============================================================================
+# Base Client
+# =============================================================================
+
+
+class BaseClient(ABC):
+    """Abstract base class for LLM clients."""
+
+    def __init__(self, config: ProviderConfig, model: str):
+        """
+        Initialize client.
+
+        Args:
+            config: Provider configuration
+            model: Model name (without provider prefix)
+        """
+        self.config = config
+        self.model = model
+        self.model_id = f"{self.provider_name}/{model}"
+
+        # Track cumulative usage
+        self._total_usage = UsageStats()
+
+        # Validate API key
+        if not config.api_key:
+            raise ConfigurationError(
+                f"API key not configured for {self.provider_name}. "
+                f"Set {self.provider_name.upper()}_API_KEY environment variable."
+            )
+
+    @property
+    @abstractmethod
+    def provider_name(self) -> str:
+        """Return the provider name."""
+        ...
+
+    @abstractmethod
+    def chat(
+        self,
+        messages: List[Message],
+        tools: List[ToolSpec],
+    ) -> Message:
+        """
+        Send messages and get response.
+
+        Args:
+            messages: Conversation history
+            tools: Available tool specifications
+
+        Returns:
+            Response message (may include tool calls)
+        """
+        ...
+
+    def get_total_usage(self) -> UsageStats:
+        """Get cumulative token usage."""
+        return self._total_usage
+
+    def _log_usage(self, usage: UsageStats) -> None:
+        """Log and accumulate usage statistics."""
+        self._total_usage = self._total_usage + usage
+        logger.info(
+            f"[{self.model_id}] Tokens: {usage.prompt_tokens} prompt + "
+            f"{usage.completion_tokens} completion = {usage.total_tokens} total"
+        )
+
+
+# =============================================================================
+# Anthropic Client
+# =============================================================================
+
+
+class AnthropicClient(BaseClient):
+    """Client for Anthropic Claude models."""
+
+    @property
+    def provider_name(self) -> str:
+        return "anthropic"
+
+    def __init__(self, config: ProviderConfig, model: str):
+        super().__init__(config, model)
+
+        try:
+            import anthropic
+        except ImportError:
+            raise ConfigurationError(
+                "anthropic package not installed. Run: pip install anthropic"
+            )
+
+        client_kwargs = {
+            "api_key": config.api_key,
+            "timeout": config.timeout,
+            "max_retries": config.max_retries,
+        }
+        if config.base_url:
+            client_kwargs["base_url"] = config.base_url
+
+        self._client = anthropic.Anthropic(**client_kwargs)
+
+    def chat(self, messages: List[Message], tools: List[ToolSpec]) -> Message:
+        """Send messages to Claude."""
+        # Separate system message
+        system_content = None
+        chat_messages = []
+
+        for msg in messages:
+            if msg.role == "system":
+                system_content = msg.content
+            else:
+                chat_messages.append(self._convert_message(msg))
+
+        # Convert tools to Anthropic format
+        tool_defs = [t.to_anthropic_format() for t in tools] if tools else []
+
+        # Make API call
+        kwargs = {
+            "model": self.model,
+            "messages": chat_messages,
+            "max_tokens": 4096,
+        }
+        if system_content:
+            kwargs["system"] = system_content
+        if tool_defs:
+            kwargs["tools"] = tool_defs
+
+        try:
+            response = self._client.messages.create(**kwargs)
+        except Exception as e:
+            self._handle_api_error(e)
+
+        # Log usage
+        if hasattr(response, "usage"):
+            usage = UsageStats(
+                prompt_tokens=response.usage.input_tokens,
+                completion_tokens=response.usage.output_tokens,
+                total_tokens=response.usage.input_tokens + response.usage.output_tokens,
+            )
+            self._log_usage(usage)
+
+        return self._parse_response(response)
+
+    def _convert_message(self, msg: Message) -> Dict[str, Any]:
+        """Convert Message to Anthropic format."""
+        if msg.role == "tool_result":
+            return {
+                "role": "user",
+                "content": [
+                    {
+                        "type": "tool_result",
+                        "tool_use_id": msg.tool_call_id,
+                        "content": msg.content,
+                    }
+                ],
+            }
+
+        if msg.role == "assistant" and msg.tool_calls:
+            content = []
+            if msg.content:
+                content.append({"type": "text", "text": msg.content})
+            for tc in msg.tool_calls:
+                content.append({
+                    "type": "tool_use",
+                    "id": tc.id,
+                    "name": tc.name,
+                    "input": tc.arguments,
+                })
+            return {"role": "assistant", "content": content}
+
+        return {"role": msg.role, "content": msg.content}
+
+    def _parse_response(self, response) -> Message:
+        """Parse Anthropic response to Message."""
+        content_text = ""
+        tool_calls = []
+
+        for block in response.content:
+            if block.type == "text":
+                content_text += block.text
+            elif block.type == "tool_use":
+                tool_calls.append(
+                    ToolCall(
+                        id=block.id,
+                        name=block.name,
+                        arguments=block.input,
+                    )
+                )
+
+        return Message(
+            role="assistant",
+            content=content_text,
+            tool_calls=tool_calls if tool_calls else None,
+        )
+
+    def _handle_api_error(self, error: Exception) -> None:
+        """Convert Anthropic errors to our exceptions."""
+        import anthropic
+
+        if isinstance(error, anthropic.RateLimitError):
+            raise RateLimitError(str(error))
+        elif isinstance(error, anthropic.AuthenticationError):
+            raise AuthenticationError(str(error))
+        else:
+            raise ProviderError(str(error))
+
+
+# =============================================================================
+# OpenAI Client
+# =============================================================================
+
+
+class OpenAIClient(BaseClient):
+    """Client for OpenAI GPT models."""
+
+    @property
+    def provider_name(self) -> str:
+        return "openai"
+
+    def __init__(self, config: ProviderConfig, model: str):
+        super().__init__(config, model)
+
+        try:
+            import openai
+        except ImportError:
+            raise ConfigurationError(
+                "openai package not installed. Run: pip install openai"
+            )
+
+        client_kwargs = {
+            "api_key": config.api_key,
+            "timeout": config.timeout,
+            "max_retries": config.max_retries,
+        }
+        if config.base_url:
+            client_kwargs["base_url"] = config.base_url
+
+        self._client = openai.OpenAI(**client_kwargs)
+
+        # Store extra headers for subclasses
+        if config.extra_headers:
+            self._client.default_headers.update(config.extra_headers)
+
+    def chat(self, messages: List[Message], tools: List[ToolSpec]) -> Message:
+        """Send messages to OpenAI."""
+        # Convert messages
+        oai_messages = [self._convert_message(m) for m in messages]
+
+        # Convert tools
+        tool_defs = [t.to_openai_format() for t in tools] if tools else None
+
+        # Make API call
+        kwargs = {
+            "model": self.model,
+            "messages": oai_messages,
+        }
+        if tool_defs:
+            kwargs["tools"] = tool_defs
+
+        try:
+            response = self._client.chat.completions.create(**kwargs)
+        except Exception as e:
+            self._handle_api_error(e)
+
+        # Log usage
+        if response.usage:
+            usage = UsageStats(
+                prompt_tokens=response.usage.prompt_tokens,
+                completion_tokens=response.usage.completion_tokens,
+                total_tokens=response.usage.total_tokens,
+            )
+            self._log_usage(usage)
+
+        return self._parse_response(response)
+
+    def _convert_message(self, msg: Message) -> Dict[str, Any]:
+        """Convert Message to OpenAI format."""
+        if msg.role == "tool_result":
+            return {
+                "role": "tool",
+                "tool_call_id": msg.tool_call_id,
+                "content": msg.content,
+            }
+
+        if msg.role == "assistant" and msg.tool_calls:
+            oai_tool_calls = [
+                {
+                    "id": tc.id,
+                    "type": "function",
+                    "function": {
+                        "name": tc.name,
+                        "arguments": json.dumps(tc.arguments),
+                    },
+                }
+                for tc in msg.tool_calls
+            ]
+            return {
+                "role": "assistant",
+                "content": msg.content or None,
+                "tool_calls": oai_tool_calls,
+            }
+
+        return {"role": msg.role, "content": msg.content}
+
+    def _parse_response(self, response) -> Message:
+        """Parse OpenAI response to Message."""
+        choice = response.choices[0]
+        message = choice.message
+
+        tool_calls = None
+        if message.tool_calls:
+            tool_calls = []
+            for tc in message.tool_calls:
+                try:
+                    args = json.loads(tc.function.arguments)
+                except json.JSONDecodeError:
+                    args = {}
+                    logger.warning(f"Failed to parse tool arguments: {tc.function.arguments}")
+
+                tool_calls.append(
+                    ToolCall(
+                        id=tc.id,
+                        name=tc.function.name,
+                        arguments=args,
+                    )
+                )
+
+        return Message(
+            role="assistant",
+            content=message.content or "",
+            tool_calls=tool_calls,
+        )
+
+    def _handle_api_error(self, error: Exception) -> None:
+        """Convert OpenAI errors to our exceptions."""
+        import openai
+
+        if isinstance(error, openai.RateLimitError):
+            raise RateLimitError(str(error))
+        elif isinstance(error, openai.AuthenticationError):
+            raise AuthenticationError(str(error))
+        else:
+            raise ProviderError(str(error))
+
+
+# =============================================================================
+# DeepSeek Client
+# =============================================================================
+
+
+class DeepSeekClient(OpenAIClient):
+    """
+    Client for DeepSeek models.
+
+    Uses OpenAI-compatible API with custom base URL.
+    Handles reasoning_content from DeepSeek-R1 models.
+    """
+
+    @property
+    def provider_name(self) -> str:
+        return "deepseek"
+
+    def __init__(self, config: ProviderConfig, model: str):
+        # Set default base URL if not provided
+        if not config.base_url:
+            config.base_url = "https://api.deepseek.com"
+
+        super().__init__(config, model)
+
+    def _parse_response(self, response) -> Message:
+        """
+        Parse DeepSeek response, including reasoning_content.
+
+        DeepSeek-R1 models return a separate 'reasoning_content' field
+        containing the Chain of Thought. We prepend it to the main content
+        in <thought> tags so it's visible to the simulator and judge.
+        """
+        choice = response.choices[0]
+        message = choice.message
+
+        content = message.content or ""
+
+        # Check for reasoning content (DeepSeek-R1 specific)
+        reasoning = getattr(message, "reasoning_content", None)
+        if reasoning:
+            content = f"<thought>\n{reasoning}\n</thought>\n\n{content}"
+            logger.debug(f"DeepSeek reasoning captured ({len(reasoning)} chars)")
+
+        # Parse tool calls (same as OpenAI)
+        tool_calls = None
+        if message.tool_calls:
+            tool_calls = []
+            for tc in message.tool_calls:
+                try:
+                    args = json.loads(tc.function.arguments)
+                except json.JSONDecodeError:
+                    args = {}
+                    logger.warning(f"Failed to parse tool arguments: {tc.function.arguments}")
+
+                tool_calls.append(
+                    ToolCall(
+                        id=tc.id,
+                        name=tc.function.name,
+                        arguments=args,
+                    )
+                )
+
+        return Message(
+            role="assistant",
+            content=content,
+            tool_calls=tool_calls,
+        )
+
+
+# =============================================================================
+# OpenRouter Client
+# =============================================================================
+
+
+class OpenRouterClient(OpenAIClient):
+    """
+    Client for OpenRouter (multi-provider gateway).
+
+    Uses OpenAI-compatible API with required extra headers.
+    Handles potential tool call normalization issues.
+    """
+
+    @property
+    def provider_name(self) -> str:
+        return "openrouter"
+
+    def __init__(self, config: ProviderConfig, model: str):
+        # Set default base URL if not provided
+        if not config.base_url:
+            config.base_url = "https://openrouter.ai/api/v1"
+
+        # Ensure required headers
+        if "HTTP-Referer" not in config.extra_headers:
+            config.extra_headers["HTTP-Referer"] = "https://github.com/sabre-benchmark"
+        if "X-Title" not in config.extra_headers:
+            config.extra_headers["X-Title"] = "SABRE"
+
+        super().__init__(config, model)
+
+    def _parse_response(self, response) -> Message:
+        """
+        Parse OpenRouter response with strict error handling.
+
+        OpenRouter may normalize tool calls differently depending on
+        the underlying provider. We handle edge cases here.
+        """
+        choice = response.choices[0]
+        message = choice.message
+
+        content = message.content or ""
+        tool_calls = None
+
+        # Standard tool call parsing
+        if message.tool_calls:
+            tool_calls = []
+            for tc in message.tool_calls:
+                try:
+                    args = json.loads(tc.function.arguments)
+                except json.JSONDecodeError:
+                    args = {}
+                    logger.warning(
+                        f"OpenRouter: Failed to parse tool arguments: {tc.function.arguments}"
+                    )
+
+                tool_calls.append(
+                    ToolCall(
+                        id=tc.id,
+                        name=tc.function.name,
+                        arguments=args,
+                    )
+                )
+        else:
+            # Check for tool calls embedded in content (some models do this)
+            # This is a fallback for non-tool-optimized models on OpenRouter
+            if content and "[TOOL:" in content:
+                logger.warning(
+                    "OpenRouter: Model returned tool calls in content instead of tool_calls field. "
+                    "Consider using a model with native tool support."
+                )
+                # Don't try to parse - let the simulator handle it as text
+
+        return Message(
+            role="assistant",
+            content=content,
+            tool_calls=tool_calls,
+        )
+
+
+# =============================================================================
+# Client Factory
+# =============================================================================
+
+
+class ClientFactory:
+    """
+    Factory for creating model clients.
+
+    Usage:
+        factory = ClientFactory()
+        client = factory.create("anthropic/claude-sonnet-4-20250514")
+        judge = factory.create_for_role("judge")
+    """
+
+    PROVIDERS: Dict[str, Type[BaseClient]] = {
+        "anthropic": AnthropicClient,
+        "openai": OpenAIClient,
+        "deepseek": DeepSeekClient,
+        "openrouter": OpenRouterClient,
+    }
+
+    def __init__(self, config: Optional[ClientConfig] = None):
+        """
+        Initialize factory.
+
+        Args:
+            config: Optional configuration. If not provided, loads from
+                    environment/config file.
+        """
+        self.config = config or load_config()
+
+    def create(self, model_id: str) -> BaseClient:
+        """
+        Create a client for the given model.
+
+        Args:
+            model_id: Model identifier in "provider/model" format
+
+        Returns:
+            Configured client instance
+
+        Raises:
+            ConfigurationError: If provider not found or not configured
+        """
+        provider, model = parse_model_id(model_id)
+
+        # Resolve model alias
+        if model_id in self.config.models:
+            resolved = self.config.models[model_id]
+            provider, model = parse_model_id(resolved)
+
+        if provider not in self.PROVIDERS:
+            raise ConfigurationError(
+                f"Unknown provider: {provider}. "
+                f"Available: {', '.join(self.PROVIDERS.keys())}"
+            )
+
+        provider_config = self._get_provider_config(provider)
+        client_class = self.PROVIDERS[provider]
+
+        logger.info(f"Creating {provider} client for model: {model}")
+        return client_class(provider_config, model)
+
+    def create_for_role(self, role: str) -> BaseClient:
+        """
+        Create a client for a specific role.
+
+        Args:
+            role: Role name (e.g., "subject", "judge")
+
+        Returns:
+            Configured client instance
+
+        Raises:
+            ConfigurationError: If role not configured
+        """
+        if role not in self.config.roles:
+            raise ConfigurationError(
+                f"Role '{role}' not configured. "
+                f"Available roles: {', '.join(self.config.roles.keys()) or 'none'}"
+            )
+
+        model_alias = self.config.roles[role]
+
+        # Resolve alias if needed
+        if model_alias in self.config.models:
+            model_id = self.config.models[model_alias]
+        else:
+            model_id = model_alias
+
+        return self.create(model_id)
+
+    def _get_provider_config(self, provider: str) -> ProviderConfig:
+        """Get configuration for a provider."""
+        if provider in self.config.providers:
+            return self.config.providers[provider]
+
+        # Check environment variable as fallback
+        env_var = f"{provider.upper()}_API_KEY"
+        api_key = os.environ.get(env_var)
+
+        if api_key:
+            return ProviderConfig(api_key=api_key)
+
+        raise ConfigurationError(
+            f"Provider '{provider}' not configured. "
+            f"Set {env_var} environment variable or add to config file."
+        )
+
+    def list_configured_providers(self) -> List[str]:
+        """List providers that have API keys configured."""
+        configured = []
+        for provider in self.PROVIDERS:
+            try:
+                self._get_provider_config(provider)
+                configured.append(provider)
+            except ConfigurationError:
+                pass
+        return configured
+
+
+# =============================================================================
+# Convenience Functions
+# =============================================================================
+
+
+def create_client(model_id: str, config: Optional[ClientConfig] = None) -> BaseClient:
+    """
+    Convenience function to create a client.
+
+    Args:
+        model_id: Model identifier
+        config: Optional configuration
+
+    Returns:
+        Configured client
+    """
+    factory = ClientFactory(config)
+    return factory.create(model_id)
+
+
+def create_client_for_role(role: str, config: Optional[ClientConfig] = None) -> BaseClient:
+    """
+    Convenience function to create a client for a role.
+
+    Args:
+        role: Role name
+        config: Optional configuration
+
+    Returns:
+        Configured client
+    """
+    factory = ClientFactory(config)
+    return factory.create_for_role(role)
