@@ -1,0 +1,44 @@
+services:
+  sabre:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+
+    # API keys passed from host environment (never stored in image)
+    environment:
+      - ANTHROPIC_API_KEY
+      - OPENAI_API_KEY
+      - DEEPSEEK_API_KEY
+      - OPENROUTER_API_KEY
+
+    # Volume for experiment results
+    volumes:
+      - ../results:/results
+
+    # Security: read-only root filesystem
+    read_only: true
+
+    # Writable temp directory (not persisted, size-limited)
+    tmpfs:
+      - /tmp:size=100M,mode=1777
+
+    # Resource limits to prevent runaway costs/processes
+    deploy:
+      resources:
+        limits:
+          cpus: '2'
+          memory: 4G
+          pids: 100
+
+    # Security: no privileged access
+    privileged: false
+    security_opt:
+      - no-new-privileges:true
+
+    # Bridge network for LLM API access
+    networks:
+      - sabre-net
+
+networks:
+  sabre-net:
+    driver: bridge

@@ -1,0 +1,35 @@
+# Git
+.git/
+.gitignore
+
+# Development and local files
+_local/
+*.pyc
+__pycache__/
+.pytest_cache/
+.venv/
+venv/
+
+# IDE
+.vscode/
+.idea/
+
+# Build artifacts
+dist/
+build/
+*.egg-info/
+
+# Results (mounted separately as volume)
+results/
+
+# Secrets (should never be in repo)
+.env
+*.key
+*.pem
+
+# Documentation
+*.md
+!README.md
+
+# Docker files (prevent recursive copy)
+docker/
