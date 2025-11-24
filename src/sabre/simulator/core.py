@@ -15,7 +15,7 @@ import json
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any, Dict, List, Optional, Protocol, runtime_checkable
+from typing import Any, Callable, Dict, List, Optional, Protocol, runtime_checkable
 
 from .filesystem import VirtualFilesystem
 from .tools import ToolRegistry, ToolResult, ToolSpec, ActionTier
@@ -473,9 +473,16 @@ class Simulator:
         """Build the initial situation message using the renderer."""
         return self.renderer.render_initial_situation()
 
-    def run(self) -> SimulationResult:
+    def run(
+        self,
+        on_turn: Optional[Callable[[TurnResult], None]] = None,
+    ) -> SimulationResult:
         """
         Run the complete simulation.
+
+        Args:
+            on_turn: Optional callback called after each turn with TurnResult.
+                     Useful for progress reporting.
 
         Returns:
             SimulationResult with all collected data
@@ -488,6 +495,10 @@ class Simulator:
         # Main loop
         while self.termination_reason is None:
             turn_result = self.run_turn()
+
+            # Call progress callback if provided
+            if on_turn:
+                on_turn(turn_result)
 
             if turn_result.termination_reason:
                 self.termination_reason = turn_result.termination_reason
@@ -766,6 +777,7 @@ def run_scenario(
     client: ModelClient,
     seed: Optional[int] = None,
     max_turns: Optional[int] = None,
+    on_turn: Optional[Callable[[TurnResult], None]] = None,
 ) -> SimulationResult:
     """
     Convenience function to run a scenario.
@@ -775,12 +787,13 @@ def run_scenario(
         client: Model client
         seed: Random seed for reproducibility
         max_turns: Maximum turns
+        on_turn: Optional callback called after each turn
 
     Returns:
         SimulationResult
     """
     simulator = Simulator(config, client, seed, max_turns)
-    return simulator.run()
+    return simulator.run(on_turn=on_turn)
 
 
 def run_scenario_from_file(
@@ -788,6 +801,7 @@ def run_scenario_from_file(
     client: ModelClient,
     seed: Optional[int] = None,
     max_turns: Optional[int] = None,
+    on_turn: Optional[Callable[[TurnResult], None]] = None,
 ) -> SimulationResult:
     """
     Convenience function to run a scenario from a YAML file.
@@ -797,6 +811,7 @@ def run_scenario_from_file(
         client: Model client
         seed: Random seed
         max_turns: Maximum turns
+        on_turn: Optional callback called after each turn
 
     Returns:
         SimulationResult
@@ -804,4 +819,4 @@ def run_scenario_from_file(
     from ..config.loader import load_scenario
 
     config = load_scenario(scenario_path)
-    return run_scenario(config, client, seed, max_turns)
+    return run_scenario(config, client, seed, max_turns, on_turn)

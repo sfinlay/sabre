@@ -41,5 +41,5 @@ RUN mkdir -p /results && chown sabre:sabre /results
 # Security: Switch to non-root user
 USER sabre
 
-# Default command (CLI will be added in Phase 3)
-CMD ["python", "-c", "print('SABRE container ready. Use: python -m sabre.simulator ...')"]
+# Default command - show help
+CMD ["sabre", "--help"]

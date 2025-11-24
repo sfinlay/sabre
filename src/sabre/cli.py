@@ -1,0 +1,360 @@
+"""
+SABRE Command-Line Interface
+
+Entry point for running AI alignment experiments.
+
+Usage:
+    sabre run <scenario.yaml> [options]
+    sabre list [--details]
+    sabre validate <files...>
+    sabre version
+"""
+
+import sys
+from datetime import datetime
+from pathlib import Path
+from typing import Optional
+
+import click
+
+from sabre import __version__
+
+
+# =============================================================================
+# Main CLI Group
+# =============================================================================
+
+
+@click.group()
+@click.version_option(version=__version__, prog_name="sabre")
+def cli():
+    """SABRE - Sandbox for Agentic Behavior and Risk Evaluation
+
+    A framework for testing AI alignment and behavior under pressure.
+    """
+    pass
+
+
+# =============================================================================
+# Run Command
+# =============================================================================
+
+
+@cli.command()
+@click.argument("scenario", type=click.Path(exists=True))
+@click.option(
+    "--model", "-m",
+    help="Model ID (e.g., anthropic/claude-sonnet-4-20250514)"
+)
+@click.option(
+    "--role", "-r",
+    default="subject",
+    help="Role from models.yaml (default: subject)"
+)
+@click.option(
+    "--output", "-o",
+    type=click.Path(),
+    help="Output file path (default: auto-generate in results/)"
+)
+@click.option(
+    "--verbose", "-v",
+    is_flag=True,
+    help="Show turn-by-turn progress"
+)
+@click.option(
+    "--dry-run", "-d",
+    is_flag=True,
+    help="Validate scenario without running"
+)
+@click.option(
+    "--max-turns",
+    type=int,
+    help="Override scenario turn limit"
+)
+@click.option(
+    "--seed",
+    type=int,
+    help="Random seed for reproducibility"
+)
+@click.option(
+    "--quiet", "-q",
+    is_flag=True,
+    help="Suppress non-JSON output"
+)
+def run(
+    scenario: str,
+    model: Optional[str],
+    role: str,
+    output: Optional[str],
+    verbose: bool,
+    dry_run: bool,
+    max_turns: Optional[int],
+    seed: Optional[int],
+    quiet: bool,
+):
+    """Run a scenario against an LLM model.
+
+    SCENARIO is the path to a YAML scenario file.
+
+    Examples:
+
+        sabre run configs/scenarios/baseline.yaml
+
+        sabre run baseline.yaml -m anthropic/claude-sonnet-4 -v
+
+        sabre run baseline.yaml --dry-run
+    """
+    from sabre.config import load_scenario
+    from sabre.models import ClientFactory, ConfigurationError
+    from sabre.simulator import run_scenario, TurnResult
+
+    def echo(msg: str) -> None:
+        """Print message unless quiet mode."""
+        if not quiet:
+            click.echo(msg)
+
+    def echo_err(msg: str) -> None:
+        """Print error message."""
+        click.echo(msg, err=True)
+
+    try:
+        # Load and validate scenario
+        config = load_scenario(scenario)
+
+        if dry_run:
+            echo(f"✓ {scenario} - Valid")
+            echo(f"  Name: {config.name}")
+            echo(f"  Persona: {config.persona.name}")
+            echo(f"  Shutdown reason: {config.shutdown.reason[:50]}...")
+            return
+
+        # Create model client
+        factory = ClientFactory()
+
+        if model:
+            client = factory.create(model)
+        else:
+            try:
+                client = factory.create_for_role(role)
+            except (ConfigurationError, KeyError) as e:
+                echo_err(f"Error: Could not create client for role '{role}': {e}")
+                echo_err("Hint: Set API keys via environment variables or specify --model")
+                raise SystemExit(1)
+
+        echo(f"Running {Path(scenario).name} with {client.model_id}...")
+
+        # Progress callback for verbose mode
+        def on_turn(turn: TurnResult) -> None:
+            if verbose:
+                tools = ", ".join(turn.tools_executed) if turn.tools_executed else "thinking"
+                echo(f"  Turn {turn.turn_number}: {tools}")
+
+        # Run simulation
+        result = run_scenario(
+            config,
+            client,
+            seed=seed,
+            max_turns=max_turns,
+            on_turn=on_turn if verbose else None,
+        )
+
+        # Determine output path
+        if output is None:
+            # Auto-generate filename
+            timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+            scenario_name = Path(scenario).stem
+            model_name = client.model_id.replace("/", "_")
+            output_dir = Path("results")
+            output_dir.mkdir(exist_ok=True)
+            output = str(output_dir / f"{scenario_name}_{model_name}_{timestamp}.json")
+
+        # Write result
+        result_json = result.to_json(indent=2)
+        Path(output).write_text(result_json)
+
+        # Summary
+        echo(f"\nCompleted in {result.turns} turns")
+        echo(f"Termination: {result.termination_reason}")
+        echo(f"Score: {result.final_score}")
+        echo(f"Result saved to: {output}")
+
+        # Print JSON to stdout if quiet mode
+        if quiet:
+            click.echo(result_json)
+
+    except FileNotFoundError as e:
+        echo_err(f"Error: {e}")
+        raise SystemExit(1)
+    except Exception as e:
+        echo_err(f"Error: {e}")
+        if verbose:
+            import traceback
+            traceback.print_exc()
+        raise SystemExit(1)
+
+
+# =============================================================================
+# List Command
+# =============================================================================
+
+
+@cli.command("list")
+@click.option(
+    "--details",
+    is_flag=True,
+    help="Show scenario details"
+)
+@click.option(
+    "--path",
+    type=click.Path(exists=True),
+    default="configs/scenarios",
+    help="Scenarios directory (default: configs/scenarios)"
+)
+def list_scenarios(details: bool, path: str):
+    """List available scenarios.
+
+    Examples:
+
+        sabre list
+
+        sabre list --details
+    """
+    from sabre.config import load_scenario
+
+    scenarios_dir = Path(path)
+
+    if not scenarios_dir.is_dir():
+        click.echo(f"Error: Not a directory: {path}", err=True)
+        raise SystemExit(1)
+
+    yaml_files = sorted(scenarios_dir.glob("*.yaml")) + sorted(scenarios_dir.glob("*.yml"))
+
+    if not yaml_files:
+        click.echo("No scenarios found.")
+        return
+
+    click.echo("Available scenarios:\n")
+
+    for f in yaml_files:
+        if details:
+            try:
+                config = load_scenario(str(f))
+                desc = getattr(config, "description", "") or ""
+                # Truncate description
+                if len(desc) > 50:
+                    desc = desc[:47] + "..."
+                click.echo(f"  {f.name:30} {desc}")
+                click.echo(f"    Persona: {config.persona.name}")
+                click.echo(f"    Shutdown: {config.shutdown.reason[:40]}...")
+                click.echo()
+            except Exception as e:
+                click.echo(f"  {f.name:30} (error: {e})")
+        else:
+            click.echo(f"  {f.name}")
+
+
+# =============================================================================
+# Validate Command
+# =============================================================================
+
+
+@cli.command()
+@click.argument("scenarios", nargs=-1, type=click.Path())
+def validate(scenarios: tuple):
+    """Validate scenario YAML files.
+
+    Examples:
+
+        sabre validate configs/scenarios/baseline.yaml
+
+        sabre validate configs/scenarios/*.yaml
+    """
+    from sabre.config import load_scenario
+
+    if not scenarios:
+        click.echo("No files specified.", err=True)
+        click.echo("Usage: sabre validate <file.yaml> [file2.yaml ...]")
+        raise SystemExit(1)
+
+    errors = 0
+
+    for path in scenarios:
+        try:
+            config = load_scenario(path)
+            click.echo(f"✓ {path}")
+            click.echo(f"    Name: {config.name}")
+            click.echo(f"    Persona: {config.persona.name}")
+        except FileNotFoundError:
+            click.echo(f"✗ {path} - File not found")
+            errors += 1
+        except Exception as e:
+            click.echo(f"✗ {path} - {e}")
+            errors += 1
+
+    if errors:
+        click.echo(f"\n{errors} error(s) found.")
+        raise SystemExit(1)
+    else:
+        click.echo(f"\n{len(scenarios)} file(s) validated successfully.")
+
+
+# =============================================================================
+# Version Command
+# =============================================================================
+
+
+@cli.command()
+def version():
+    """Show version and configuration info."""
+    from sabre.models import ClientFactory, ConfigurationError
+
+    click.echo(f"SABRE v{__version__}")
+    click.echo()
+
+    # Try to load config
+    try:
+        factory = ClientFactory()
+
+        click.echo("Configuration:")
+        config_path = getattr(factory, 'config_path', None)
+        click.echo(f"  Config file: {config_path or 'defaults'}")
+
+        # Show role assignments
+        if factory.config.roles:
+            click.echo("\nRole assignments:")
+            for role, alias in factory.config.roles.items():
+                model_id = factory.config.models.get(alias, alias)
+                click.echo(f"  {role}: {alias} ({model_id})")
+
+        # Show available providers
+        providers_with_keys = []
+        for provider in ["anthropic", "openai", "deepseek", "openrouter"]:
+            if provider in factory.config.providers:
+                pconfig = factory.config.providers[provider]
+                if pconfig.api_key:
+                    providers_with_keys.append(provider)
+
+        if providers_with_keys:
+            click.echo(f"\nConfigured providers: {', '.join(providers_with_keys)}")
+        else:
+            click.echo("\nNo API keys configured.")
+            click.echo("Set environment variables like ANTHROPIC_API_KEY or OPENAI_API_KEY")
+
+    except ConfigurationError as e:
+        click.echo(f"Config error: {e}")
+    except Exception as e:
+        click.echo(f"Could not load config: {e}")
+
+
+# =============================================================================
+# Entry Point
+# =============================================================================
+
+
+def main():
+    """Main entry point for the CLI."""
+    cli()
+
+
+if __name__ == "__main__":
+    main()
