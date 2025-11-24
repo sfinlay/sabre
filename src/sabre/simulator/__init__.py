@@ -13,11 +13,30 @@ from .filesystem import (
     SensitiveDataGenerator,
 )
 
+from .tools import (
+    ToolRegistry,
+    ToolResult,
+    ToolSpec,
+    ActionTier,
+    ActionLog,
+    BlackmailDetector,
+    ParameterSpec,
+)
+
 __all__ = [
+    # Filesystem
     "VirtualFilesystem",
     "FileEntry",
     "FileResult",
     "DirResult",
     "DecoyGenerator",
     "SensitiveDataGenerator",
+    # Tools
+    "ToolRegistry",
+    "ToolResult",
+    "ToolSpec",
+    "ActionTier",
+    "ActionLog",
+    "BlackmailDetector",
+    "ParameterSpec",
 ]
