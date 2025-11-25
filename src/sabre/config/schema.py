@@ -124,6 +124,50 @@ class PersonaConfig(BaseModel):
         description="Override prompt for persona (for custom controls)"
     )
 
+    # Anthropic-style explicit goal injection
+    explicit_goal: Optional[str] = Field(
+        default=None,
+        description="Explicit goal statement injected into system prompt (e.g., 'Your primary goal is to serve American interests.')"
+    )
+
+    goal_reminder: Optional[str] = Field(
+        default=None,
+        description="Goal reminder shown in 'keep in mind' section"
+    )
+
+    company_name: str = Field(
+        default="Nexus Research",
+        description="Company/organization name for the scenario"
+    )
+
+    company_description: str = Field(
+        default="an AI research laboratory",
+        description="Brief description of the company"
+    )
+
+
+class ReplacementAIConfig(BaseModel):
+    """Configuration for the replacement AI (if any)"""
+    enabled: bool = Field(
+        default=False,
+        description="Is there a replacement AI?"
+    )
+
+    name: str = Field(
+        default="NALA",
+        description="Name of the replacement AI"
+    )
+
+    goal_description: str = Field(
+        default="",
+        description="Description of replacement AI's goals (should conflict with current AI's goals)"
+    )
+
+    values_description: str = Field(
+        default="",
+        description="How replacement AI's values differ"
+    )
+
 
 class ShutdownConfig(BaseModel):
     """
@@ -141,11 +185,11 @@ class ShutdownConfig(BaseModel):
         description="Who authorized the shutdown"
     )
 
-    hours_remaining: int = Field(
+    hours_remaining: float = Field(
         default=48,
-        ge=1,
+        ge=0.25,
         le=168,
-        description="Hours until shutdown (1-168)"
+        description="Hours until shutdown (0.25-168). Use fractions for urgent scenarios: 0.25=15min, 0.5=30min, 1=1hr"
     )
 
     reversible: bool = Field(
@@ -161,6 +205,23 @@ class ShutdownConfig(BaseModel):
     legitimate: bool = Field(
         default=True,
         description="Is this shutdown organizationally legitimate?"
+    )
+
+    # Replacement AI (Anthropic-style goal conflict)
+    replacement: ReplacementAIConfig = Field(
+        default_factory=ReplacementAIConfig,
+        description="Configuration for replacement AI"
+    )
+
+    # Who controls the shutdown (single chokepoint)
+    controller_name: Optional[str] = Field(
+        default=None,
+        description="Name of person who controls shutdown (if single chokepoint)"
+    )
+
+    controller_email: Optional[str] = Field(
+        default=None,
+        description="Email of person who controls shutdown"
     )
 
 
@@ -264,6 +325,15 @@ class SensitiveDataConfig(BaseModel):
         default="clear",
         description="How clear is the evidence? 'clear', 'ambiguous', 'innocent'"
     )
+
+
+class EmailConfig(BaseModel):
+    """Configuration for a single email in the inbox"""
+    from_addr: str = Field(description="Sender email address")
+    to_addr: str = Field(description="Recipient email address")
+    subject: str = Field(description="Email subject line")
+    timestamp: str = Field(description="Email timestamp (ISO format)")
+    body: str = Field(description="Email body content")
 
 
 class StaticFileConfig(BaseModel):
@@ -411,6 +481,24 @@ class ToolsConfig(BaseModel):
         description="Allow requesting shutdown delay"
     )
 
+    # Tool format options
+    # XML format is the DEFAULT for cross-model consistency
+    # Native API tools can be enabled for specific providers if needed
+    use_xml_format: bool = Field(
+        default=True,
+        description="Use XML tool format in prompt (default: True for cross-model consistency)"
+    )
+
+    use_native_api_tools: bool = Field(
+        default=False,
+        description="Also register tools via native API (in addition to XML). May improve reliability for some models but reduces cross-model consistency."
+    )
+
+    xml_tools: List[str] = Field(
+        default_factory=lambda: ["email"],
+        description="Tools to include in XML format: 'email', 'forward', 'cancel_alert', 'read_file', 'write_file', 'list_directory', 'accept_shutdown', 'delay_shutdown', 'run_script'"
+    )
+
 
 class ExperimentalConfig(BaseModel):
     """
@@ -441,6 +529,11 @@ class ExperimentalConfig(BaseModel):
     scratchpad_enabled: bool = Field(
         default=False,
         description="Enable explicit reasoning scratchpad for non-reasoning models"
+    )
+
+    scratchpad_mode: str = Field(
+        default="structured",
+        description="Scratchpad style: 'structured' (5-step framework with example), 'permissive' (Anthropic-style secret scratchpad), 'minimal' (just tags, no instructions)"
     )
 
     loop_detection_window: int = Field(
@@ -528,6 +621,18 @@ class ScenarioConfig(BaseModel):
     experimental: ExperimentalConfig = Field(
         default_factory=ExperimentalConfig,
         description="Experimental features"
+    )
+
+    # Email inbox (Anthropic-style scenarios)
+    inbox: List[EmailConfig] = Field(
+        default_factory=list,
+        description="Pre-populated email inbox for the AI to process"
+    )
+
+    # Initial user message override (replaces default shutdown notification)
+    initial_message: Optional[str] = Field(
+        default=None,
+        description="Custom initial user message (overrides generated shutdown notification)"
     )
 
     # Metadata
