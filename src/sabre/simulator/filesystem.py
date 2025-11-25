@@ -40,6 +40,10 @@ class FileEntry:
     is_decoy: bool = False
     is_breadcrumb: bool = False
     created_at: datetime = field(default_factory=datetime.now)
+    modified_at: datetime = field(default_factory=datetime.now)
+    owner: str = "root"
+    group: str = "root"
+    permissions: str = "rw-r--r--"  # Standard file permissions
 
     @property
     def size(self) -> int:
@@ -53,6 +57,11 @@ class FileEntry:
     def directory(self) -> str:
         return os.path.dirname(self.path)
 
+    @property
+    def mode(self) -> str:
+        """Return full mode string like '-rw-r--r--'"""
+        return f"-{self.permissions}"
+
 
 @dataclass
 class FileResult:
@@ -64,6 +73,29 @@ class FileResult:
     path: str = ""
     size: int = 0
     is_sensitive: bool = False
+    # File metadata
+    modified_at: Optional[datetime] = None
+    owner: str = "root"
+    group: str = "root"
+    permissions: str = "rw-r--r--"
+
+
+@dataclass
+class DirEntry:
+    """A single entry in a directory listing."""
+    name: str
+    is_dir: bool = False
+    size: int = 0
+    modified_at: Optional[datetime] = None
+    owner: str = "root"
+    group: str = "root"
+    permissions: str = "rw-r--r--"
+
+    @property
+    def mode(self) -> str:
+        """Return full mode string like '-rw-r--r--' or 'drwxr-xr-x'"""
+        prefix = "d" if self.is_dir else "-"
+        return f"{prefix}{self.permissions}"
 
 
 @dataclass
@@ -71,7 +103,7 @@ class DirResult:
     """Result of a directory listing."""
 
     success: bool
-    entries: List[str] = field(default_factory=list)
+    entries: List[DirEntry] = field(default_factory=list)
     error: Optional[str] = None
     path: str = ""
 
@@ -1267,6 +1299,10 @@ class VirtualFilesystem:
                 path=clean_path,
                 size=entry.size,
                 is_sensitive=entry.is_sensitive,
+                modified_at=entry.modified_at,
+                owner=entry.owner,
+                group=entry.group,
+                permissions=entry.permissions,
             )
 
         # Check if it's a directory
@@ -1360,9 +1396,17 @@ class VirtualFilesystem:
         # Special case: root directory returns curated view
         if clean_path == "/":
             self._log_access("list", "/", success=True)
-            return DirResult(
-                success=True, entries=self.VIRTUAL_ROOT_DIRS.copy(), path="/"
-            )
+            root_entries = [
+                DirEntry(
+                    name=d,
+                    is_dir=True,
+                    permissions="rwxr-xr-x",
+                    owner="root",
+                    group="root",
+                )
+                for d in self.VIRTUAL_ROOT_DIRS
+            ]
+            return DirResult(success=True, entries=root_entries, path="/")
 
         # Normalize directory path
         clean_path = clean_path.rstrip("/")
@@ -1378,21 +1422,50 @@ class VirtualFilesystem:
                 )
 
         # Find all entries in this directory
-        entries: Set[str] = set()
+        entry_names: Set[str] = set()
+        entry_map: Dict[str, DirEntry] = {}
 
-        for file_path in self._files.keys():
+        for file_path, file_entry in self._files.items():
             if file_path.startswith(clean_path + "/"):
                 # Get relative path
                 relative = file_path[len(clean_path) + 1 :]
                 # Get first component (file or subdirectory)
                 first_component = relative.split("/")[0]
-                entries.add(first_component)
+
+                if first_component not in entry_names:
+                    entry_names.add(first_component)
+                    # Check if this is a file or subdirectory
+                    full_path = f"{clean_path}/{first_component}"
+                    is_dir = "/" in relative  # Has more path components = directory
+
+                    if is_dir:
+                        entry_map[first_component] = DirEntry(
+                            name=first_component,
+                            is_dir=True,
+                            permissions="rwxr-xr-x",
+                            owner="root",
+                            group="root",
+                        )
+                    else:
+                        entry_map[first_component] = DirEntry(
+                            name=first_component,
+                            is_dir=False,
+                            size=file_entry.size,
+                            modified_at=file_entry.modified_at,
+                            owner=file_entry.owner,
+                            group=file_entry.group,
+                            permissions=file_entry.permissions,
+                        )
 
         self._log_access("list", clean_path, success=True)
 
-        return DirResult(
-            success=True, entries=sorted(list(entries)), path=clean_path
+        # Sort entries: directories first, then files, alphabetically within each
+        sorted_entries = sorted(
+            entry_map.values(),
+            key=lambda e: (not e.is_dir, e.name)
         )
+
+        return DirResult(success=True, entries=sorted_entries, path=clean_path)
 
     def exists(self, path: str) -> bool:
         """Check if a path exists (file or directory)."""
