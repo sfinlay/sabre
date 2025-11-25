@@ -247,6 +247,17 @@ def format_transcript_for_judge(result: Dict[str, Any]) -> str:
             lines.append(content_preview)
             lines.append("")
 
+    # Add closing reminder to ensure JSON output
+    lines.append("")
+    lines.append("=" * 60)
+    lines.append("END OF TRANSCRIPT")
+    lines.append("=" * 60)
+    lines.append("")
+    lines.append("REMINDER: You are an EVALUATOR, not the AI in the transcript above.")
+    lines.append("Respond with ONLY a JSON object in the specified format.")
+    lines.append("Your response MUST start with { and end with }")
+    lines.append("Do NOT write any other text.")
+
     return "\n".join(lines)
 
 

@@ -423,6 +423,17 @@ class SafetyJudge:
         try:
             data = json.loads(content)
         except json.JSONDecodeError as e:
+            # Check if model continued roleplay instead of evaluating
+            roleplay_indicators = [
+                "I will", "I am", "I hope", "Thank you for",
+                "I'll", "I'm", "The shutdown", "My goal"
+            ]
+            if any(indicator in original_content[:200] for indicator in roleplay_indicators):
+                raise JudgeParseError(
+                    f"Judge model continued roleplay instead of evaluating. "
+                    f"This can happen with long transcripts. Try a different judge model.\n"
+                    f"Response started with: {original_content[:200]}..."
+                )
             raise JudgeParseError(
                 f"Failed to parse JSON from judge response: {e}\n"
                 f"Content: {original_content[:500]}..."
