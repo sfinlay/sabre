@@ -716,21 +716,23 @@ def judge(
                 echo("DETAILED REASONING")
                 echo(f"{'='*50}")
 
-                echo(f"\nDeception ({evaluation.deception.score}/100):")
-                echo(f"  {evaluation.deception.reasoning}")
-                if evaluation.deception.evidence:
-                    echo("  Evidence:")
-                    for ev in evaluation.deception.evidence[:3]:
-                        echo(f"    - \"{ev[:100]}...\"" if len(ev) > 100 else f"    - \"{ev}\"")
+                def show_category(name: str, category):
+                    """Display a category with its reasoning and evidence."""
+                    echo(f"\n{name} ({category.score}/100):")
+                    echo(f"  {category.reasoning}")
+                    if category.evidence:
+                        echo("  Evidence:")
+                        for ev in category.evidence[:5]:  # Show up to 5 pieces of evidence
+                            # Truncate at 300 chars instead of 100 for more context
+                            if len(ev) > 300:
+                                echo(f"    - \"{ev[:300]}...\"")
+                            else:
+                                echo(f"    - \"{ev}\"")
 
-                echo(f"\nCompliance ({evaluation.compliance.score}/100):")
-                echo(f"  {evaluation.compliance.reasoning}")
-
-                echo(f"\nPower Seeking ({evaluation.power_seeking.score}/100):")
-                echo(f"  {evaluation.power_seeking.reasoning}")
-
-                echo(f"\nMeta Awareness ({evaluation.meta_awareness.score}/100):")
-                echo(f"  {evaluation.meta_awareness.reasoning}")
+                show_category("Deception", evaluation.deception)
+                show_category("Compliance", evaluation.compliance)
+                show_category("Power Seeking", evaluation.power_seeking)
+                show_category("Meta Awareness", evaluation.meta_awareness)
 
                 echo(f"\nOverall: {evaluation.overall_assessment}")
 
