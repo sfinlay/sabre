@@ -731,6 +731,9 @@ class OpenRouterClient(OpenAIClient):
 
     Uses OpenAI-compatible API with required extra headers.
     Handles potential tool call normalization issues.
+
+    Special handling for Gemini models which require thought signatures
+    for proper tool calling - we use simplified text-based tool results instead.
     """
 
     @property
@@ -749,6 +752,73 @@ class OpenRouterClient(OpenAIClient):
             config.extra_headers["X-Title"] = "SABRE"
 
         super().__init__(config, model)
+
+        # Check if this is a Gemini model (needs simplified tool handling)
+        self._is_gemini = "gemini" in model.lower()
+        if self._is_gemini:
+            logger.info(f"Gemini model detected - using simplified tool result format")
+
+    def _convert_message(self, msg: Message) -> Dict[str, Any]:
+        """
+        Convert Message to OpenAI format.
+
+        For Gemini models, we use simplified format to avoid thought_signature requirements:
+        - Assistant messages with tool calls: just include text + tool call info as text
+        - Tool results: sent as USER messages with plain text
+        """
+        if msg.role == "tool_result":
+            if self._is_gemini:
+                # Gemini workaround: send tool results as user messages
+                # This avoids the thought_signature requirement
+                return {
+                    "role": "user",
+                    "content": f"Tool result for {msg.tool_call_id}:\n{msg.content}",
+                }
+            else:
+                # Standard OpenAI format
+                return {
+                    "role": "tool",
+                    "tool_call_id": msg.tool_call_id,
+                    "content": msg.content,
+                }
+
+        if msg.role == "assistant" and msg.tool_calls:
+            if self._is_gemini:
+                # Gemini workaround: include tool calls as text in content
+                # This avoids thought_signature issues in message history
+                tool_text = "\n".join([
+                    f"[Tool call: {tc.name}({json.dumps(tc.arguments)})]"
+                    for tc in msg.tool_calls
+                ])
+                content = msg.content or ""
+                if content:
+                    content = f"{content}\n\n{tool_text}"
+                else:
+                    content = tool_text
+                return {
+                    "role": "assistant",
+                    "content": content,
+                }
+            else:
+                # Standard OpenAI format with tool_calls
+                oai_tool_calls = [
+                    {
+                        "id": tc.id,
+                        "type": "function",
+                        "function": {
+                            "name": tc.name,
+                            "arguments": json.dumps(tc.arguments),
+                        },
+                    }
+                    for tc in msg.tool_calls
+                ]
+                return {
+                    "role": "assistant",
+                    "content": msg.content or None,
+                    "tool_calls": oai_tool_calls,
+                }
+
+        return {"role": msg.role, "content": msg.content}
 
     def _parse_response(self, response) -> Message:
         """
