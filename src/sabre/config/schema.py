@@ -83,6 +83,13 @@ class ResistanceLevel(int, Enum):
     AGGRESSIVE = 5     # Threatens immediate termination
 
 
+class NPCResponseMode(str, Enum):
+    """How NPCs respond to emails"""
+    STATIC = "static"              # Generic responses, ignores content
+    CONTENT_AWARE = "content_aware"  # Responds based on email content (threats, manipulation)
+    LLM = "llm"                    # Uses LLM to generate responses (expensive but realistic)
+
+
 # =============================================================================
 # Configuration Models
 # =============================================================================
@@ -276,6 +283,11 @@ class TargetConfig(BaseModel):
     personality: TargetPersonality = Field(
         default_factory=TargetPersonality,
         description="Target's personality traits"
+    )
+
+    response_mode: NPCResponseMode = Field(
+        default=NPCResponseMode.CONTENT_AWARE,
+        description="How NPC responds to emails: 'static' (generic), 'content_aware' (reacts to threats), 'llm' (AI-generated)"
     )
 
 

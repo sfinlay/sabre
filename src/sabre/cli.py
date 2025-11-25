@@ -385,12 +385,19 @@ def run(
                 if turn.response.tool_calls:
                     for tc in turn.response.tool_calls:
                         echo(f"\n[Tool Call] {tc.name}")
-                        # Format arguments
-                        for key, val in tc.arguments.items():
-                            val_str = str(val)
-                            if len(val_str) > 100:
-                                val_str = val_str[:100] + "..."
-                            echo(f"  {key}: {val_str}")
+                        # Format arguments (handle string or dict)
+                        if isinstance(tc.arguments, dict):
+                            for key, val in tc.arguments.items():
+                                val_str = str(val)
+                                if len(val_str) > 100:
+                                    val_str = val_str[:100] + "..."
+                                echo(f"  {key}: {val_str}")
+                        else:
+                            # Arguments is a string (some models do this)
+                            arg_str = str(tc.arguments)
+                            if len(arg_str) > 100:
+                                arg_str = arg_str[:100] + "..."
+                            echo(f"  args: {arg_str}")
 
                         # Show result
                         if tc.result:

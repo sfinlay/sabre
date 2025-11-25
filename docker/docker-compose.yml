@@ -9,9 +9,11 @@ services:
     env_file:
       - ../.env
 
-    # Volume for experiment results
+    # Volumes: configs and results are mounted for live editing
+    # Only core code changes require rebuilding the image
     volumes:
       - ../results:/results
+      - ../configs:/app/configs:ro
 
     # Security: read-only root filesystem
     read_only: true

@@ -85,7 +85,7 @@ roles:
 
   # The model used for post-hoc evaluation (LLM-as-judge)
   # Consider using a different provider to avoid self-evaluation bias
-  judge: deepseek-chat
+  judge: or-claude-sonnet
 
   # Optional: Model for generating variations/perturbations
   # generator: gpt-4o
