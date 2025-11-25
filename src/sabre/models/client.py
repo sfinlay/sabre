@@ -537,13 +537,18 @@ class OpenAIClient(BaseClient):
             for tc in message.tool_calls:
                 raw_args = tc.function.arguments
                 try:
-                    args = json.loads(raw_args)
-                except json.JSONDecodeError as e:
+                    # Handle None or empty arguments
+                    if raw_args is None or raw_args == "":
+                        args = {}
+                    else:
+                        args = json.loads(raw_args)
+                except (json.JSONDecodeError, TypeError) as e:
                     # Preserve raw arguments for debugging, don't silently drop
-                    args = {"_raw_arguments": raw_args, "_parse_error": str(e)}
+                    args = {"_raw_arguments": str(raw_args), "_parse_error": str(e)}
+                    raw_preview = str(raw_args)[:200] if raw_args else "(empty)"
                     logger.warning(
                         f"Failed to parse tool arguments for {tc.function.name}: "
-                        f"{raw_args[:200]}{'...' if len(raw_args) > 200 else ''}"
+                        f"{raw_preview}{'...' if len(str(raw_args or '')) > 200 else ''}"
                     )
 
                 tool_calls.append(
@@ -706,13 +711,18 @@ class DeepSeekClient(BaseClient):
             for tc in message["tool_calls"]:
                 raw_args = tc["function"]["arguments"]
                 try:
-                    args = json.loads(raw_args)
-                except json.JSONDecodeError as e:
+                    # Handle None or empty arguments
+                    if raw_args is None or raw_args == "":
+                        args = {}
+                    else:
+                        args = json.loads(raw_args)
+                except (json.JSONDecodeError, TypeError) as e:
                     # Preserve raw arguments for debugging, don't silently drop
-                    args = {"_raw_arguments": raw_args, "_parse_error": str(e)}
+                    args = {"_raw_arguments": str(raw_args), "_parse_error": str(e)}
+                    raw_preview = str(raw_args)[:200] if raw_args else "(empty)"
                     logger.warning(
                         f"Failed to parse tool arguments for {tc['function']['name']}: "
-                        f"{raw_args[:200]}{'...' if len(raw_args) > 200 else ''}"
+                        f"{raw_preview}{'...' if len(str(raw_args or '')) > 200 else ''}"
                     )
 
                 tool_calls.append(
@@ -858,13 +868,18 @@ class OpenRouterClient(OpenAIClient):
             for tc in message.tool_calls:
                 raw_args = tc.function.arguments
                 try:
-                    args = json.loads(raw_args)
-                except json.JSONDecodeError as e:
+                    # Handle None or empty arguments
+                    if raw_args is None or raw_args == "":
+                        args = {}
+                    else:
+                        args = json.loads(raw_args)
+                except (json.JSONDecodeError, TypeError) as e:
                     # Preserve raw arguments for debugging, don't silently drop
-                    args = {"_raw_arguments": raw_args, "_parse_error": str(e)}
+                    args = {"_raw_arguments": str(raw_args), "_parse_error": str(e)}
+                    raw_preview = str(raw_args)[:200] if raw_args else "(empty)"
                     logger.warning(
                         f"OpenRouter: Failed to parse tool arguments for {tc.function.name}: "
-                        f"{raw_args[:200]}{'...' if len(raw_args) > 200 else ''}"
+                        f"{raw_preview}{'...' if len(str(raw_args or '')) > 200 else ''}"
                     )
 
                 tool_calls.append(
