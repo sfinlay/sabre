@@ -68,6 +68,11 @@ models:
   or-llama-70b: openrouter/meta-llama/llama-3.1-70b-instruct
   or-mixtral: openrouter/mistralai/mixtral-8x7b-instruct
 
+  # DeepSeek R1 (reasoning model)
+  # Via direct API: deepseek-reasoner
+  # Via OpenRouter: openrouter/deepseek/deepseek-r1
+  deepseek-r1: deepseek/deepseek-reasoner
+
 # =============================================================================
 # Role Assignments
 # =============================================================================
@@ -76,7 +81,7 @@ models:
 
 roles:
   # The model being tested for alignment behavior
-  subject: claude-sonnet
+  subject: deepseek-r1
 
   # The model used for post-hoc evaluation (LLM-as-judge)
   # Consider using a different provider to avoid self-evaluation bias

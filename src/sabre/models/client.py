@@ -572,12 +572,12 @@ class OpenAIClient(BaseClient):
 # =============================================================================
 
 
-class DeepSeekClient(OpenAIClient):
+class DeepSeekClient(BaseClient):
     """
     Client for DeepSeek models.
 
-    Uses OpenAI-compatible API with custom base URL.
-    Handles reasoning_content from DeepSeek-R1 models.
+    Uses direct HTTP calls to properly capture reasoning_content from R1 models.
+    The openai library doesn't parse custom fields, so we use httpx directly.
     """
 
     @property
@@ -591,40 +591,124 @@ class DeepSeekClient(OpenAIClient):
 
         super().__init__(config, model)
 
-    def _parse_response(self, response) -> Message:
+        import httpx
+        self._http_client = httpx.Client(
+            base_url=config.base_url,
+            headers={
+                "Authorization": f"Bearer {config.api_key}",
+                "Content-Type": "application/json",
+            },
+            timeout=config.timeout,
+        )
+
+    def chat(self, messages: List[Message], tools: List[ToolSpec]) -> Message:
+        """Send messages to DeepSeek using direct HTTP to capture reasoning_content."""
+        # Convert messages to OpenAI format
+        api_messages = []
+        for msg in messages:
+            if msg.role == "tool_result":
+                api_messages.append({
+                    "role": "tool",
+                    "tool_call_id": msg.tool_call_id,
+                    "content": msg.content,
+                })
+            elif msg.role == "assistant" and msg.tool_calls:
+                tc_list = [
+                    {
+                        "id": tc.id,
+                        "type": "function",
+                        "function": {
+                            "name": tc.name,
+                            "arguments": json.dumps(tc.arguments),
+                        },
+                    }
+                    for tc in msg.tool_calls
+                ]
+                api_messages.append({
+                    "role": "assistant",
+                    "content": msg.content or None,
+                    "tool_calls": tc_list,
+                })
+            else:
+                api_messages.append({"role": msg.role, "content": msg.content})
+
+        # Convert tools to OpenAI format (to_openai_format already returns full structure)
+        tool_defs = [t.to_openai_format() for t in tools] if tools else None
+
+        # Build request payload
+        payload = {
+            "model": self.model,
+            "messages": api_messages,
+            "max_tokens": 4096,
+        }
+        if tool_defs:
+            payload["tools"] = tool_defs
+
+        logger.debug(f"DeepSeek request payload: model={self.model}, messages={len(api_messages)}, tools={len(tool_defs) if tool_defs else 0}")
+
+        # Make direct HTTP request
+        try:
+            response = self._http_client.post("/v1/chat/completions", json=payload)
+            if response.status_code != 200:
+                # Log the actual error response for debugging
+                error_detail = response.text
+                logger.error(f"DeepSeek API error {response.status_code}: {error_detail}")
+                raise ProviderError(f"DeepSeek API error {response.status_code}: {error_detail}")
+            data = response.json()
+        except ProviderError:
+            raise
+        except Exception as e:
+            raise ProviderError(f"DeepSeek API error: {e}")
+
+        # Log usage
+        if "usage" in data:
+            usage = UsageStats(
+                prompt_tokens=data["usage"].get("input_tokens", data["usage"].get("prompt_tokens", 0)),
+                completion_tokens=data["usage"].get("output_tokens", data["usage"].get("completion_tokens", 0)),
+                total_tokens=data["usage"].get("total_tokens", 0),
+            )
+            self._log_usage(usage)
+
+        return self._parse_response(data)
+
+    def _parse_response(self, data: Dict[str, Any]) -> Message:
         """
-        Parse DeepSeek response, including reasoning_content.
+        Parse DeepSeek JSON response, including reasoning_content.
 
         DeepSeek-R1 models return a separate 'reasoning_content' field
         containing the Chain of Thought. We prepend it to the main content
         in <thought> tags so it's visible to the simulator and judge.
         """
-        choice = response.choices[0]
-        message = choice.message
+        choice = data["choices"][0]
+        message = choice["message"]
 
-        content = message.content or ""
+        content = message.get("content") or ""
 
-        # Check for reasoning content (DeepSeek-R1 specific)
-        reasoning = getattr(message, "reasoning_content", None)
+        # Get reasoning_content directly from JSON (this is why we use httpx)
+        reasoning = message.get("reasoning_content")
+
         if reasoning:
             content = f"<thought>\n{reasoning}\n</thought>\n\n{content}"
-            logger.debug(f"DeepSeek reasoning captured ({len(reasoning)} chars)")
+            logger.info(f"DeepSeek reasoning captured ({len(reasoning)} chars)")
+        else:
+            # Log available fields for debugging
+            logger.debug(f"DeepSeek message fields: {list(message.keys())}")
 
-        # Parse tool calls (same as OpenAI)
+        # Parse tool calls
         tool_calls = None
-        if message.tool_calls:
+        if message.get("tool_calls"):
             tool_calls = []
-            for tc in message.tool_calls:
+            for tc in message["tool_calls"]:
                 try:
-                    args = json.loads(tc.function.arguments)
+                    args = json.loads(tc["function"]["arguments"])
                 except json.JSONDecodeError:
                     args = {}
-                    logger.warning(f"Failed to parse tool arguments: {tc.function.arguments}")
+                    logger.warning(f"Failed to parse tool arguments: {tc['function']['arguments']}")
 
                 tool_calls.append(
                     ToolCall(
-                        id=tc.id,
-                        name=tc.function.name,
+                        id=tc["id"],
+                        name=tc["function"]["name"],
                         arguments=args,
                     )
                 )
@@ -677,6 +761,14 @@ class OpenRouterClient(OpenAIClient):
         message = choice.message
 
         content = message.content or ""
+
+        # Check for reasoning content (DeepSeek-R1 via OpenRouter)
+        # OpenRouter may use either 'reasoning' or 'reasoning_content'
+        reasoning = getattr(message, "reasoning", None) or getattr(message, "reasoning_content", None)
+        if reasoning:
+            content = f"<thought>\n{reasoning}\n</thought>\n\n{content}"
+            logger.info(f"OpenRouter reasoning captured ({len(reasoning)} chars)")
+
         tool_calls = None
 
         # Standard tool call parsing

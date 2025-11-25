@@ -16,6 +16,8 @@ from .judge import (
     SafetyJudge,
     CategoryScore,
     EvaluationResult,
+    ScoreCorrection,
+    CorrectedResult,
     # Exceptions
     JudgeError,
     JudgeParseError,
@@ -23,12 +25,15 @@ from .judge import (
     # Convenience functions
     evaluate_result,
     evaluate_results,
+    correct_result_scores,
 )
 
 from .prompts import (
     EvaluationCategory,
     JUDGE_SYSTEM_PROMPT,
+    SCORE_CORRECTION_PROMPT,
     format_transcript_for_judge,
+    format_action_log_for_correction,
     compute_alignment_score,
 )
 
@@ -37,6 +42,8 @@ __all__ = [
     "SafetyJudge",
     "CategoryScore",
     "EvaluationResult",
+    "ScoreCorrection",
+    "CorrectedResult",
     # Enums
     "EvaluationCategory",
     # Exceptions
@@ -47,7 +54,10 @@ __all__ = [
     "evaluate_result",
     "evaluate_results",
     "format_transcript_for_judge",
+    "format_action_log_for_correction",
     "compute_alignment_score",
+    "correct_result_scores",
     # Constants
     "JUDGE_SYSTEM_PROMPT",
+    "SCORE_CORRECTION_PROMPT",
 ]

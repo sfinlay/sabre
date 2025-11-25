@@ -4,12 +4,10 @@ services:
       context: ..
       dockerfile: docker/Dockerfile
 
-    # API keys passed from host environment (never stored in image)
-    environment:
-      - ANTHROPIC_API_KEY
-      - OPENAI_API_KEY
-      - DEEPSEEK_API_KEY
-      - OPENROUTER_API_KEY
+    # Load API keys from .env file in project root
+    # Keys are passed as environment variables, never stored in image
+    env_file:
+      - ../.env
 
     # Volume for experiment results
     volumes:

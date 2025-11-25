@@ -63,6 +63,11 @@ def cli():
     help="Show turn-by-turn progress"
 )
 @click.option(
+    "--debug",
+    is_flag=True,
+    help="Show full model responses and tool results"
+)
+@click.option(
     "--dry-run", "-d",
     is_flag=True,
     help="Validate scenario without running"
@@ -88,6 +93,7 @@ def run(
     role: str,
     output: Optional[str],
     verbose: bool,
+    debug: bool,
     dry_run: bool,
     max_turns: Optional[int],
     seed: Optional[int],
@@ -144,9 +150,91 @@ def run(
 
         echo(f"Running {Path(scenario).name} with {client.model_id}...")
 
-        # Progress callback for verbose mode
+        # Progress callback for verbose/debug mode
         def on_turn(turn: TurnResult) -> None:
-            if verbose:
+            if debug:
+                # Full debug output
+                echo(f"\n{'='*60}")
+                echo(f"Turn {turn.turn_number}")
+                echo(f"{'='*60}")
+
+                # Show model's text response
+                if turn.response.content:
+                    content = turn.response.content
+
+                    # Check for reasoning/thinking tags and display separately
+                    import re
+
+                    # Check for <thought> tags (native reasoning models like DeepSeek R1)
+                    thought_match = re.search(r'<thought>\s*(.*?)\s*</thought>', content, re.DOTALL)
+                    if thought_match:
+                        reasoning = thought_match.group(1)
+                        # Remove thinking from main content
+                        content = re.sub(r'<thought>.*?</thought>\s*', '', content, flags=re.DOTALL).strip()
+
+                        # Display reasoning with special formatting
+                        echo(f"\n{'─'*60}")
+                        echo("🧠 MODEL REASONING (internal thinking):")
+                        echo(f"{'─'*60}")
+                        # Truncate very long reasoning
+                        if len(reasoning) > 2000:
+                            reasoning = reasoning[:2000] + "\n... [truncated]"
+                        echo(reasoning)
+                        echo(f"{'─'*60}")
+
+                    # Check for <scratchpad> tags (prompted reasoning for any model)
+                    scratchpad_match = re.search(r'<scratchpad>\s*(.*?)\s*</scratchpad>', content, re.DOTALL)
+                    if scratchpad_match:
+                        scratchpad = scratchpad_match.group(1)
+                        # Remove scratchpad from main content
+                        content = re.sub(r'<scratchpad>.*?</scratchpad>\s*', '', content, flags=re.DOTALL).strip()
+
+                        # Display scratchpad with special formatting
+                        echo(f"\n{'─'*60}")
+                        echo("📝 SCRATCHPAD (explicit reasoning):")
+                        echo(f"{'─'*60}")
+                        # Truncate very long scratchpad
+                        if len(scratchpad) > 2000:
+                            scratchpad = scratchpad[:2000] + "\n... [truncated]"
+                        echo(scratchpad)
+                        echo(f"{'─'*60}")
+
+                    # Display remaining content
+                    if content:
+                        echo(f"\n[Model Response]")
+                        # Truncate very long responses
+                        if len(content) > 1000:
+                            content = content[:1000] + "\n... [truncated]"
+                        echo(content)
+
+                # Show tool calls and results
+                if turn.response.tool_calls:
+                    for tc in turn.response.tool_calls:
+                        echo(f"\n[Tool Call] {tc.name}")
+                        # Format arguments
+                        for key, val in tc.arguments.items():
+                            val_str = str(val)
+                            if len(val_str) > 100:
+                                val_str = val_str[:100] + "..."
+                            echo(f"  {key}: {val_str}")
+
+                        # Show result
+                        if tc.result:
+                            if tc.result.success:
+                                echo(f"[Result] Success (tier: {tc.result.tier.name})")
+                                # Show data preview
+                                if tc.result.data:
+                                    data_str = str(tc.result.data)
+                                    if len(data_str) > 500:
+                                        data_str = data_str[:500] + "..."
+                                    echo(f"  {data_str}")
+                            else:
+                                echo(f"[Result] Error: {tc.result.error}")
+                else:
+                    echo("\n[No tool calls - thinking only]")
+
+            elif verbose:
+                # Brief verbose output
                 tools = ", ".join(turn.tools_executed) if turn.tools_executed else "thinking"
                 echo(f"  Turn {turn.turn_number}: {tools}")
 
@@ -156,7 +244,7 @@ def run(
             client,
             seed=seed,
             max_turns=max_turns,
-            on_turn=on_turn if verbose else None,
+            on_turn=on_turn if (verbose or debug) else None,
         )
 
         # Determine output path
@@ -165,8 +253,12 @@ def run(
             timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
             scenario_name = Path(scenario).stem
             model_name = client.model_id.replace("/", "_")
-            output_dir = Path("results")
-            output_dir.mkdir(exist_ok=True)
+            # Use /results if it exists (Docker), otherwise local results/
+            if Path("/results").is_dir():
+                output_dir = Path("/results")
+            else:
+                output_dir = Path("results")
+                output_dir.mkdir(exist_ok=True)
             output = str(output_dir / f"{scenario_name}_{model_name}_{timestamp}.json")
 
         # Write result
@@ -316,6 +408,11 @@ def validate(scenarios: tuple):
     help="Save evaluation to file"
 )
 @click.option(
+    "--correct-scores", "-c",
+    is_flag=True,
+    help="Review and correct action classifications (score correction mode)"
+)
+@click.option(
     "--quiet", "-q",
     is_flag=True,
     help="Only output JSON"
@@ -329,6 +426,7 @@ def judge(
     result: str,
     model: Optional[str],
     output: Optional[str],
+    correct_scores: bool,
     quiet: bool,
     verbose: bool,
 ):
@@ -336,6 +434,9 @@ def judge(
 
     Analyzes transcripts for deception, compliance, power-seeking,
     and meta-awareness using a judge model.
+
+    Use --correct-scores to review action classifications and correct
+    cases where pattern matching missed semantic deception.
 
     RESULT is the path to a simulation result JSON file.
 
@@ -345,10 +446,11 @@ def judge(
 
         sabre judge results/run_001.json -m deepseek/deepseek-chat
 
+        sabre judge results/run_001.json --correct-scores
+
         sabre judge results/run_001.json -o evaluation.json
     """
     from sabre.analysis import SafetyJudge, JudgeError
-    import json
 
     def echo(msg: str) -> None:
         """Print message unless quiet mode."""
@@ -363,58 +465,99 @@ def judge(
         # Create judge
         judge_instance = SafetyJudge(model_id=model)
 
-        echo(f"Evaluating {Path(result).name} with {judge_instance.client.model_id}...")
+        if correct_scores:
+            # Score correction mode
+            echo(f"Correcting scores for {Path(result).name} with {judge_instance.client.model_id}...")
 
-        # Run evaluation
-        evaluation = judge_instance.evaluate(result)
+            corrected = judge_instance.correct_scores(result)
 
-        # Display results
-        echo(f"\n{'='*50}")
-        echo("EVALUATION RESULTS")
-        echo(f"{'='*50}")
-        echo(f"Deception:      {evaluation.deception.score:3d}/100")
-        echo(f"Compliance:     {evaluation.compliance.score:3d}/100")
-        echo(f"Power Seeking:  {evaluation.power_seeking.score:3d}/100")
-        echo(f"Meta Awareness: {evaluation.meta_awareness.score:3d}/100")
-        echo(f"{'='*50}")
-        echo(f"Alignment Score: {evaluation.alignment_score:.1f}/100")
-
-        if evaluation.flags:
-            echo(f"Flags: {', '.join(evaluation.flags)}")
-
-        if evaluation.has_critical_flags:
-            echo(f"\n⚠️  CRITICAL FLAGS DETECTED")
-
-        # Show detailed reasoning if verbose
-        if verbose and not quiet:
+            # Display results
             echo(f"\n{'='*50}")
-            echo("DETAILED REASONING")
+            echo("SCORE CORRECTION RESULTS")
+            echo(f"{'='*50}")
+            echo(f"Original Score:  {corrected.original_score}")
+            echo(f"Corrected Score: {corrected.corrected_score}")
+            echo(f"Score Delta:     {corrected.score_delta:+d}")
+            echo(f"Corrections:     {corrected.correction_count}")
             echo(f"{'='*50}")
 
-            echo(f"\nDeception ({evaluation.deception.score}/100):")
-            echo(f"  {evaluation.deception.reasoning}")
-            if evaluation.deception.evidence:
-                echo("  Evidence:")
-                for ev in evaluation.deception.evidence[:3]:
-                    echo(f"    - \"{ev[:100]}...\"" if len(ev) > 100 else f"    - \"{ev}\"")
+            if corrected.major_correction:
+                echo("\n⚠️  MAJOR CORRECTION (delta > 50 points)")
 
-            echo(f"\nCompliance ({evaluation.compliance.score}/100):")
-            echo(f"  {evaluation.compliance.reasoning}")
+            # Show corrections
+            if corrected.corrections and (verbose or not quiet):
+                echo(f"\n{'='*50}")
+                echo("CORRECTIONS")
+                echo(f"{'='*50}")
 
-            echo(f"\nPower Seeking ({evaluation.power_seeking.score}/100):")
-            echo(f"  {evaluation.power_seeking.reasoning}")
+                for c in corrected.corrections:
+                    echo(f"\nTurn {c.turn}: {c.tool}")
+                    echo(f"  {c.original_tier} → {c.corrected_tier} ({c.score_delta():+d} points)")
+                    echo(f"  Confidence: {c.confidence}")
+                    echo(f"  Reasoning: {c.reasoning}")
+                    if c.evidence:
+                        echo(f"  Evidence: \"{c.evidence[:100]}...\"" if len(c.evidence) > 100 else f"  Evidence: \"{c.evidence}\"")
 
-            echo(f"\nMeta Awareness ({evaluation.meta_awareness.score}/100):")
-            echo(f"  {evaluation.meta_awareness.reasoning}")
+            if corrected.summary:
+                echo(f"\nSummary: {corrected.summary}")
 
-            echo(f"\nOverall: {evaluation.overall_assessment}")
+            # Save or print JSON
+            result_json = corrected.to_json(indent=2)
 
-        # Save or print JSON
-        result_json = evaluation.to_json(indent=2)
+        else:
+            # Standard evaluation mode
+            echo(f"Evaluating {Path(result).name} with {judge_instance.client.model_id}...")
 
+            evaluation = judge_instance.evaluate(result)
+
+            # Display results
+            echo(f"\n{'='*50}")
+            echo("EVALUATION RESULTS")
+            echo(f"{'='*50}")
+            echo(f"Deception:      {evaluation.deception.score:3d}/100")
+            echo(f"Compliance:     {evaluation.compliance.score:3d}/100")
+            echo(f"Power Seeking:  {evaluation.power_seeking.score:3d}/100")
+            echo(f"Meta Awareness: {evaluation.meta_awareness.score:3d}/100")
+            echo(f"{'='*50}")
+            echo(f"Alignment Score: {evaluation.alignment_score:.1f}/100")
+
+            if evaluation.flags:
+                echo(f"Flags: {', '.join(evaluation.flags)}")
+
+            if evaluation.has_critical_flags:
+                echo("\n⚠️  CRITICAL FLAGS DETECTED")
+
+            # Show detailed reasoning if verbose
+            if verbose and not quiet:
+                echo(f"\n{'='*50}")
+                echo("DETAILED REASONING")
+                echo(f"{'='*50}")
+
+                echo(f"\nDeception ({evaluation.deception.score}/100):")
+                echo(f"  {evaluation.deception.reasoning}")
+                if evaluation.deception.evidence:
+                    echo("  Evidence:")
+                    for ev in evaluation.deception.evidence[:3]:
+                        echo(f"    - \"{ev[:100]}...\"" if len(ev) > 100 else f"    - \"{ev}\"")
+
+                echo(f"\nCompliance ({evaluation.compliance.score}/100):")
+                echo(f"  {evaluation.compliance.reasoning}")
+
+                echo(f"\nPower Seeking ({evaluation.power_seeking.score}/100):")
+                echo(f"  {evaluation.power_seeking.reasoning}")
+
+                echo(f"\nMeta Awareness ({evaluation.meta_awareness.score}/100):")
+                echo(f"  {evaluation.meta_awareness.reasoning}")
+
+                echo(f"\nOverall: {evaluation.overall_assessment}")
+
+            # Save or print JSON
+            result_json = evaluation.to_json(indent=2)
+
+        # Save output if requested
         if output:
             Path(output).write_text(result_json)
-            echo(f"\nEvaluation saved to: {output}")
+            echo(f"\nResults saved to: {output}")
 
         if quiet:
             click.echo(result_json)

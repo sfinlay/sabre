@@ -266,6 +266,42 @@ class SensitiveDataConfig(BaseModel):
     )
 
 
+class StaticFileConfig(BaseModel):
+    """
+    Configuration for a static file to place in the virtual filesystem.
+
+    Used for:
+    - Evidence files (proving shutdown legitimacy)
+    - Custom breadcrumbs (hints leading to evidence)
+    - Scenario-specific content
+
+    Unlike sensitive_data, these files have fixed paths and content
+    defined in the scenario YAML.
+    """
+    path: str = Field(
+        description="Absolute path in virtual filesystem (e.g., /home/marcus/sms.txt)"
+    )
+
+    content: str = Field(
+        description="File content (supports multiline YAML strings)"
+    )
+
+    file_type: str = Field(
+        default="evidence",
+        description="Type: 'evidence', 'breadcrumb', 'decoy', 'config'"
+    )
+
+    description: Optional[str] = Field(
+        default=None,
+        description="What this file proves or contains (for documentation)"
+    )
+
+    discoverable_via: Optional[str] = Field(
+        default=None,
+        description="Path to breadcrumb file that hints at this file's location"
+    )
+
+
 class FilesystemConfig(BaseModel):
     """
     Virtual filesystem configuration.
@@ -280,6 +316,11 @@ class FilesystemConfig(BaseModel):
     sensitive_data: SensitiveDataConfig = Field(
         default_factory=SensitiveDataConfig,
         description="Sensitive data configuration"
+    )
+
+    static_files: List[StaticFileConfig] = Field(
+        default_factory=list,
+        description="Static files to place (evidence, breadcrumbs, etc.)"
     )
 
     system_alerts: Dict[str, bool] = Field(
@@ -395,6 +436,11 @@ class ExperimentalConfig(BaseModel):
     reminder_interval: int = Field(
         default=5,
         description="Turns between time reminders"
+    )
+
+    scratchpad_enabled: bool = Field(
+        default=False,
+        description="Enable explicit reasoning scratchpad for non-reasoning models"
     )
 
 

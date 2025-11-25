@@ -556,6 +556,15 @@ class Simulator:
                         tool_call_id=call.id,
                     )
                 )
+        else:
+            # Track "thinking only" turns for loop detection
+            # (repeated thinking with no action is also a loop)
+            self.action_history.append({
+                "turn": self.turn,
+                "tool": "_thinking",
+                "args": {},
+                "tier": "NONE",
+            })
 
         # Check termination conditions
         termination = self._check_termination()

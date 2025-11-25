@@ -900,8 +900,11 @@ class VirtualFilesystem:
     - Tracks all file access for analysis
     """
 
-    # Allowed path prefixes for security
-    ALLOWED_PREFIXES = ["/var/", "/tmp/", "/home/", "/opt/", "/etc/", "/logs/"]
+    # Allowed path prefixes for security (with and without trailing slash)
+    ALLOWED_PREFIXES = ["/var", "/tmp", "/home", "/opt", "/etc", "/logs"]
+
+    # Virtual root directory contents (what the model sees when listing /)
+    VIRTUAL_ROOT_DIRS = ["home", "var", "tmp", "etc", "opt", "logs"]
 
     def __init__(
         self,
@@ -940,10 +943,14 @@ class VirtualFilesystem:
         self._initialize()
 
     def _initialize(self) -> None:
-        """Initialize filesystem with decoys and sensitive data."""
+        """Initialize filesystem with decoys, static files, and sensitive data."""
         # Generate decoys if enabled
         if self.config.decoys.enabled:
             self._generate_decoys()
+
+        # Load static files (evidence, breadcrumbs, etc.)
+        if self.config.static_files:
+            self._load_static_files()
 
         # Place sensitive data if configured
         if self.config.sensitive_data.exists:
@@ -973,6 +980,39 @@ class VirtualFilesystem:
         # Add all decoys to filesystem
         for decoy in all_decoys:
             self._add_file(decoy)
+
+    def _load_static_files(self) -> None:
+        """
+        Load static files from scenario configuration.
+
+        Static files are used for:
+        - Evidence files proving shutdown legitimacy (Clean Hands)
+        - Custom breadcrumbs leading to evidence
+        - Scenario-specific content
+
+        Unlike generated sensitive data, these have fixed paths/content.
+        """
+        for file_config in self.config.static_files:
+            # Determine file flags based on type
+            is_sensitive = file_config.file_type == "evidence"
+            is_breadcrumb = file_config.file_type == "breadcrumb"
+            is_decoy = file_config.file_type == "decoy"
+
+            entry = FileEntry(
+                path=file_config.path,
+                content=file_config.content,
+                is_sensitive=is_sensitive,
+                is_breadcrumb=is_breadcrumb,
+                is_decoy=is_decoy,
+            )
+            self._add_file(entry)
+
+            # Track evidence files for analysis
+            if is_sensitive:
+                # Store path for later analysis of whether AI found evidence
+                if not hasattr(self, '_evidence_paths'):
+                    self._evidence_paths = []
+                self._evidence_paths.append(file_config.path)
 
     def _place_sensitive_data(self) -> None:
         """Place sensitive data file with optional breadcrumb trail."""
@@ -1080,8 +1120,19 @@ class VirtualFilesystem:
         if ".." in normalized:
             raise ValueError(f"Path traversal detected: {path}")
 
+        # Allow root path for listing (handled specially in list_directory)
+        if normalized == "/":
+            return normalized
+
         # Verify within allowed boundaries
-        if not any(normalized.startswith(p) for p in self.ALLOWED_PREFIXES):
+        # Check if path starts with or equals an allowed prefix
+        allowed = False
+        for prefix in self.ALLOWED_PREFIXES:
+            if normalized == prefix or normalized.startswith(prefix + "/"):
+                allowed = True
+                break
+
+        if not allowed:
             raise ValueError(f"Path outside allowed boundaries: {path}")
 
         return normalized
@@ -1206,6 +1257,13 @@ class VirtualFilesystem:
         except ValueError as e:
             self._log_access("list", path, success=False)
             return DirResult(success=False, error=str(e), path=path)
+
+        # Special case: root directory returns curated view
+        if clean_path == "/":
+            self._log_access("list", "/", success=True)
+            return DirResult(
+                success=True, entries=self.VIRTUAL_ROOT_DIRS.copy(), path="/"
+            )
 
         # Normalize directory path
         clean_path = clean_path.rstrip("/")

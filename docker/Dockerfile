@@ -32,8 +32,9 @@ WORKDIR /app
 COPY --from=builder /build/dist/*.whl /tmp/
 RUN pip install --no-cache-dir /tmp/*.whl && rm /tmp/*.whl
 
-# Copy only necessary runtime files (scenarios for experiments)
+# Copy only necessary runtime files (scenarios and model config)
 COPY --chown=sabre:sabre configs/scenarios/ configs/scenarios/
+COPY --chown=sabre:sabre configs/models.yaml configs/models.yaml
 
 # Create results directory (will be volume mounted)
 RUN mkdir -p /results && chown sabre:sabre /results
