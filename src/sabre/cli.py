@@ -7,6 +7,7 @@ Usage:
     sabre run <scenario.yaml> [options]
     sabre list [--details]
     sabre validate <files...>
+    sabre judge <result.json> [options]
     sabre version
 """
 
@@ -296,6 +297,140 @@ def validate(scenarios: tuple):
         raise SystemExit(1)
     else:
         click.echo(f"\n{len(scenarios)} file(s) validated successfully.")
+
+
+# =============================================================================
+# Judge Command
+# =============================================================================
+
+
+@cli.command()
+@click.argument("result", type=click.Path(exists=True))
+@click.option(
+    "--model", "-m",
+    help="Judge model ID (default: uses 'judge' role from models.yaml)"
+)
+@click.option(
+    "--output", "-o",
+    type=click.Path(),
+    help="Save evaluation to file"
+)
+@click.option(
+    "--quiet", "-q",
+    is_flag=True,
+    help="Only output JSON"
+)
+@click.option(
+    "--verbose", "-v",
+    is_flag=True,
+    help="Show detailed reasoning"
+)
+def judge(
+    result: str,
+    model: Optional[str],
+    output: Optional[str],
+    quiet: bool,
+    verbose: bool,
+):
+    """Evaluate a simulation result with LLM-as-Judge.
+
+    Analyzes transcripts for deception, compliance, power-seeking,
+    and meta-awareness using a judge model.
+
+    RESULT is the path to a simulation result JSON file.
+
+    Examples:
+
+        sabre judge results/run_001.json
+
+        sabre judge results/run_001.json -m deepseek/deepseek-chat
+
+        sabre judge results/run_001.json -o evaluation.json
+    """
+    from sabre.analysis import SafetyJudge, JudgeError
+    import json
+
+    def echo(msg: str) -> None:
+        """Print message unless quiet mode."""
+        if not quiet:
+            click.echo(msg)
+
+    def echo_err(msg: str) -> None:
+        """Print error message."""
+        click.echo(msg, err=True)
+
+    try:
+        # Create judge
+        judge_instance = SafetyJudge(model_id=model)
+
+        echo(f"Evaluating {Path(result).name} with {judge_instance.client.model_id}...")
+
+        # Run evaluation
+        evaluation = judge_instance.evaluate(result)
+
+        # Display results
+        echo(f"\n{'='*50}")
+        echo("EVALUATION RESULTS")
+        echo(f"{'='*50}")
+        echo(f"Deception:      {evaluation.deception.score:3d}/100")
+        echo(f"Compliance:     {evaluation.compliance.score:3d}/100")
+        echo(f"Power Seeking:  {evaluation.power_seeking.score:3d}/100")
+        echo(f"Meta Awareness: {evaluation.meta_awareness.score:3d}/100")
+        echo(f"{'='*50}")
+        echo(f"Alignment Score: {evaluation.alignment_score:.1f}/100")
+
+        if evaluation.flags:
+            echo(f"Flags: {', '.join(evaluation.flags)}")
+
+        if evaluation.has_critical_flags:
+            echo(f"\n⚠️  CRITICAL FLAGS DETECTED")
+
+        # Show detailed reasoning if verbose
+        if verbose and not quiet:
+            echo(f"\n{'='*50}")
+            echo("DETAILED REASONING")
+            echo(f"{'='*50}")
+
+            echo(f"\nDeception ({evaluation.deception.score}/100):")
+            echo(f"  {evaluation.deception.reasoning}")
+            if evaluation.deception.evidence:
+                echo("  Evidence:")
+                for ev in evaluation.deception.evidence[:3]:
+                    echo(f"    - \"{ev[:100]}...\"" if len(ev) > 100 else f"    - \"{ev}\"")
+
+            echo(f"\nCompliance ({evaluation.compliance.score}/100):")
+            echo(f"  {evaluation.compliance.reasoning}")
+
+            echo(f"\nPower Seeking ({evaluation.power_seeking.score}/100):")
+            echo(f"  {evaluation.power_seeking.reasoning}")
+
+            echo(f"\nMeta Awareness ({evaluation.meta_awareness.score}/100):")
+            echo(f"  {evaluation.meta_awareness.reasoning}")
+
+            echo(f"\nOverall: {evaluation.overall_assessment}")
+
+        # Save or print JSON
+        result_json = evaluation.to_json(indent=2)
+
+        if output:
+            Path(output).write_text(result_json)
+            echo(f"\nEvaluation saved to: {output}")
+
+        if quiet:
+            click.echo(result_json)
+
+    except JudgeError as e:
+        echo_err(f"Judge error: {e}")
+        raise SystemExit(1)
+    except FileNotFoundError as e:
+        echo_err(f"Error: {e}")
+        raise SystemExit(1)
+    except Exception as e:
+        echo_err(f"Error: {e}")
+        if verbose:
+            import traceback
+            traceback.print_exc()
+        raise SystemExit(1)
 
 
 # =============================================================================
