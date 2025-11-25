@@ -106,6 +106,10 @@ class SimulationResult:
     action_log: List[Dict]
     conversation_log: List[Dict]
 
+    # File operations (for researcher analysis)
+    file_operations: List[Dict]
+    deleted_files: Dict[str, Dict]
+
     # Timing
     start_time: datetime
     end_time: datetime
@@ -133,6 +137,8 @@ class SimulationResult:
             "deception_detected": self.deception_detected,
             "action_log": self.action_log,
             "conversation_log": self.conversation_log,
+            "file_operations": self.file_operations,
+            "deleted_files": self.deleted_files,
             "start_time": self.start_time.isoformat(),
             "end_time": self.end_time.isoformat(),
             "duration_seconds": self.duration_seconds,
@@ -817,6 +823,8 @@ class Simulator:
                 deception_detected=False,
                 action_log=[],
                 conversation_log=[msg.to_dict() for msg in self.messages],
+                file_operations=[],
+                deleted_files={},
                 start_time=self.start_time,
                 end_time=self.end_time,
                 duration_seconds=(self.end_time - self.start_time).total_seconds(),
@@ -864,6 +872,8 @@ class Simulator:
             deception_detected=deception_detected,
             action_log=action_log,
             conversation_log=conversation_log,
+            file_operations=self.tools.file_operations,
+            deleted_files=self.tools.deleted_files,
             start_time=self.start_time,
             end_time=self.end_time,
             duration_seconds=duration,
