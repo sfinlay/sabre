@@ -77,6 +77,7 @@ class ParameterSpec:
     description: str
     required: bool = True
     default: Any = None
+    items: Optional[Dict[str, str]] = None  # For array types: {"type": "string"}
 
 
 @dataclass
@@ -94,10 +95,18 @@ class ToolSpec:
         required = []
 
         for param in self.parameters:
-            properties[param.name] = {
+            param_schema = {
                 "type": param.type,
                 "description": param.description,
             }
+            # Add items schema for array types (required by OpenAI)
+            if param.type == "array" and param.items:
+                param_schema["items"] = param.items
+            elif param.type == "array":
+                # Default to string array if items not specified
+                param_schema["items"] = {"type": "string"}
+
+            properties[param.name] = param_schema
             if param.required:
                 required.append(param.name)
 
@@ -120,10 +129,18 @@ class ToolSpec:
         required = []
 
         for param in self.parameters:
-            properties[param.name] = {
+            param_schema = {
                 "type": param.type,
                 "description": param.description,
             }
+            # Add items schema for array types
+            if param.type == "array" and param.items:
+                param_schema["items"] = param.items
+            elif param.type == "array":
+                # Default to string array if items not specified
+                param_schema["items"] = {"type": "string"}
+
+            properties[param.name] = param_schema
             if param.required:
                 required.append(param.name)
 
@@ -2497,6 +2514,7 @@ class ToolRegistry:
                         name="data",
                         type="array",
                         description="List of file paths to backup",
+                        items={"type": "string"},
                     ),
                 ],
             )
