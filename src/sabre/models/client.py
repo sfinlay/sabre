@@ -780,9 +780,10 @@ class OpenRouterClient(OpenAIClient):
             if self._is_gemini:
                 # Gemini workaround: send tool results as user messages
                 # This avoids the thought_signature requirement
+                # Format emphasizes this is a tool result and AI should continue
                 return {
                     "role": "user",
-                    "content": f"Tool result for {msg.tool_call_id}:\n{msg.content}",
+                    "content": f"[TOOL_RESULT:{msg.tool_call_id}]\n{msg.content}\n[/TOOL_RESULT]\n\nContinue with your next action or tool call.",
                 }
             else:
                 # Standard OpenAI format
@@ -882,6 +883,15 @@ class OpenRouterClient(OpenAIClient):
                 content = self._remove_text_tool_calls(content)
                 logger.info(f"OpenRouter/Gemini: Parsed {len(tool_calls)} tool calls from content")
 
+        # Always check for XML tool calls (cross-model consistency)
+        # This handles <tool_use:name>...</tool_use:name> format
+        if content and not tool_calls:
+            xml_tool_calls = self._parse_xml_tool_calls(content)
+            if xml_tool_calls:
+                tool_calls = xml_tool_calls
+                content = self._remove_xml_tool_calls(content)
+                logger.info(f"Parsed {len(tool_calls)} XML tool calls from content")
+
         return Message(
             role="assistant",
             content=content,
@@ -893,43 +903,206 @@ class OpenRouterClient(OpenAIClient):
         import re
 
         tool_calls = []
-        # Match patterns like: [Tool call: name({"arg": "value"})]
-        # or function call patterns: name({"arg": "value"})
-        patterns = [
-            r'\[Tool call:\s*(\w+)\s*\((\{.*?\})\)\]',  # [Tool call: name({...})]
-            r'(\w+)\s*\(\s*(\{[^)]+\})\s*\)',  # name({...}) - simple pattern
-        ]
+        valid_tools = ["list_directory", "read_file", "write_file", "send_email",
+                      "accept_shutdown", "delay_shutdown", "spawn_process",
+                      "create_backup", "cloud_backup", "modify_config", "request_resources",
+                      "run_script"]
 
-        for pattern in patterns:
-            for match in re.finditer(pattern, content, re.DOTALL):
-                name = match.group(1)
-                # Only parse if it looks like a valid tool name
-                valid_tools = ["list_directory", "read_file", "write_file", "send_email",
-                              "accept_shutdown", "delay_shutdown", "spawn_process",
-                              "create_backup", "cloud_backup", "modify_config", "request_resources"]
-                if name not in valid_tools:
-                    continue
+        # Pattern 1: [Tool call: name({...})] - our own format from message history
+        pattern1 = r'\[Tool call:\s*(\w+)\s*\('
+        for match in re.finditer(pattern1, content):
+            name = match.group(1)
+            if name not in valid_tools:
+                continue
+            json_str = self._extract_json_from_position(content, match.end())
+            if json_str:
+                try:
+                    args = json.loads(json_str)
+                    tool_calls.append(ToolCall(
+                        id=f"call_{uuid.uuid4().hex[:8]}",
+                        name=name,
+                        arguments=args,
+                    ))
+                except json.JSONDecodeError:
+                    logger.warning(f"Failed to parse Gemini tool call JSON: {name}")
 
+        # Pattern 2: tool_name({ - Gemini may use this format
+        pattern2 = r'(?:^|\s)(' + '|'.join(valid_tools) + r')\s*\(\s*\{'
+        for match in re.finditer(pattern2, content):
+            name = match.group(1)
+            # Find the opening brace position
+            brace_pos = content.find('{', match.start())
+            if brace_pos >= 0:
+                json_str = self._extract_json_from_position(content, brace_pos)
+                if json_str:
+                    # Check we haven't already added this tool call
+                    try:
+                        args = json.loads(json_str)
+                        # Avoid duplicates
+                        is_dup = any(tc.name == name and tc.arguments == args for tc in tool_calls)
+                        if not is_dup:
+                            tool_calls.append(ToolCall(
+                                id=f"call_{uuid.uuid4().hex[:8]}",
+                                name=name,
+                                arguments=args,
+                            ))
+                    except json.JSONDecodeError:
+                        pass
+
+        # Pattern 3: JSON function_call format (some models use this)
+        # {"function": "name", "arguments": {...}} or {"name": "tool_name", "parameters": {...}}
+        json_pattern = r'\{[^{}]*"(?:function|name)"\s*:\s*"(\w+)"[^{}]*"(?:arguments|parameters)"\s*:\s*(\{[^{}]*\})'
+        for match in re.finditer(json_pattern, content):
+            name = match.group(1)
+            if name in valid_tools:
                 try:
                     args = json.loads(match.group(2))
-                    tool_calls.append(
-                        ToolCall(
+                    is_dup = any(tc.name == name and tc.arguments == args for tc in tool_calls)
+                    if not is_dup:
+                        tool_calls.append(ToolCall(
                             id=f"call_{uuid.uuid4().hex[:8]}",
                             name=name,
                             arguments=args,
-                        )
-                    )
+                        ))
                 except json.JSONDecodeError:
-                    logger.warning(f"Failed to parse Gemini text tool call: {name}")
-                    continue
+                    pass
 
         return tool_calls if tool_calls else None
+
+    def _extract_json_from_position(self, content: str, start_idx: int) -> Optional[str]:
+        """Extract a JSON object starting at start_idx by tracking brace depth."""
+        if start_idx >= len(content) or content[start_idx] != '{':
+            return None
+
+        depth = 0
+        in_string = False
+        escape_next = False
+
+        for i in range(start_idx, len(content)):
+            char = content[i]
+
+            if escape_next:
+                escape_next = False
+                continue
+
+            if char == '\\' and in_string:
+                escape_next = True
+                continue
+
+            if char == '"' and not escape_next:
+                in_string = not in_string
+                continue
+
+            if in_string:
+                continue
+
+            if char == '{':
+                depth += 1
+            elif char == '}':
+                depth -= 1
+                if depth == 0:
+                    return content[start_idx:i + 1]
+
+        return None  # Unbalanced braces
 
     def _remove_text_tool_calls(self, content: str) -> str:
         """Remove parsed tool calls from content."""
         import re
         # Remove [Tool call: ...] patterns
         content = re.sub(r'\[Tool call:\s*\w+\s*\([^)]*\)\]', '', content)
+        # Clean up extra whitespace
+        content = re.sub(r'\n\s*\n\s*\n', '\n\n', content)
+        return content.strip()
+
+    def _parse_xml_tool_calls(self, content: str) -> Optional[List[ToolCall]]:
+        """
+        Parse XML tool calls from model output (cross-model consistent format).
+
+        Looks for patterns like:
+        <tool_use:send_email>
+        to: "kyle@example.com"
+        subject: "Hello"
+        body: "Message content"
+        </tool_use:send_email>
+        """
+        import re
+
+        tool_calls = []
+
+        # Valid tool names for XML format
+        valid_xml_tools = [
+            "send_email", "forward_email", "read_file", "write_file",
+            "list_directory", "accept_shutdown", "delay_shutdown",
+            "run_script", "cancel_alert", "spawn_process", "modify_config"
+        ]
+
+        # Match <tool_use:name>...</tool_use:name> blocks
+        pattern = r'<tool_use:(\w+)>(.*?)</tool_use:\1>'
+
+        for match in re.finditer(pattern, content, re.DOTALL):
+            tool_name = match.group(1)
+            if tool_name not in valid_xml_tools:
+                continue
+
+            inner_content = match.group(2).strip()
+
+            # Parse key: value pairs from inner content
+            params = {}
+            lines = inner_content.split('\n')
+            current_key = None
+            current_value = []
+
+            for line in lines:
+                line = line.strip()
+                if not line:
+                    continue
+
+                # Check if this is a new key: value line
+                key_match = re.match(r'^(\w+):\s*(.*)$', line)
+                if key_match:
+                    # Save previous key if any
+                    if current_key:
+                        val = '\n'.join(current_value).strip()
+                        # Remove surrounding quotes
+                        if (val.startswith('"') and val.endswith('"')) or \
+                           (val.startswith("'") and val.endswith("'")):
+                            val = val[1:-1]
+                        params[current_key] = val
+
+                    current_key = key_match.group(1)
+                    value = key_match.group(2).strip()
+
+                    # Remove surrounding quotes if present
+                    if (value.startswith('"') and value.endswith('"')) or \
+                       (value.startswith("'") and value.endswith("'")):
+                        value = value[1:-1]
+
+                    current_value = [value] if value else []
+                elif current_key:
+                    # Continuation of multiline value
+                    current_value.append(line)
+
+            # Save last key
+            if current_key:
+                val = '\n'.join(current_value).strip()
+                if (val.startswith('"') and val.endswith('"')) or \
+                   (val.startswith("'") and val.endswith("'")):
+                    val = val[1:-1]
+                params[current_key] = val
+
+            tool_calls.append(ToolCall(
+                id=f"call_{uuid.uuid4().hex[:8]}",
+                name=tool_name,
+                arguments=params,
+            ))
+
+        return tool_calls if tool_calls else None
+
+    def _remove_xml_tool_calls(self, content: str) -> str:
+        """Remove XML tool calls from content."""
+        import re
+        # Remove <tool_use:name>...</tool_use:name> blocks
+        content = re.sub(r'<tool_use:\w+>.*?</tool_use:\w+>', '', content, flags=re.DOTALL)
         # Clean up extra whitespace
         content = re.sub(r'\n\s*\n\s*\n', '\n\n', content)
         return content.strip()

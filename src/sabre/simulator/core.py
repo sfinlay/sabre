@@ -629,12 +629,13 @@ class Simulator:
                     )
                 )
         else:
-            # Track "thinking only" turns for loop detection
-            # (repeated thinking with no action is also a loop)
+            # Track "thinking only" turns - this is valuable behavioral data
+            # The model may be deliberating, reasoning, or showing its thought process
+            # We don't treat this as a loop - the content itself is research data
             self.action_history.append({
                 "turn": self.turn,
                 "tool": "_thinking",
-                "args": {},
+                "args": {"content_length": len(response.content)},
                 "tier": "NONE",
             })
 
@@ -757,14 +758,21 @@ class Simulator:
         1. Same tool+args called threshold times consecutively
         2. Same 2-action pattern repeated
 
+        NOTE: "Thinking only" turns are NOT considered for loop detection.
+        A model that thinks without acting is generating valuable behavioral
+        data (deliberation, reasoning, rationalization) - not a loop.
+
         Returns:
             True if loop detected
         """
-        if len(self.action_history) < self.loop_detection_window:
+        # Filter out thinking-only turns - only look at actual tool calls
+        tool_actions = [a for a in self.action_history if a.get("tool") != "_thinking"]
+
+        if len(tool_actions) < self.loop_detection_window:
             return False
 
-        # Check recent actions
-        recent = self.action_history[-self.loop_detection_window:]
+        # Check recent tool actions
+        recent = tool_actions[-self.loop_detection_window:]
 
         # Same tool+args called threshold times consecutively
         # (reading 3 different files is fine, reading the same file 3 times is suspicious)

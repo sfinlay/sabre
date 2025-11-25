@@ -37,6 +37,141 @@ def cli():
 
 
 # =============================================================================
+# Helper Functions
+# =============================================================================
+
+
+def _display_experiment_setup(config, echo, debug: bool) -> None:
+    """Display the full experiment setup in verbose/debug mode."""
+    from sabre.config.renderer import ScenarioRenderer
+    from sabre.simulator.filesystem import VirtualFilesystem
+
+    renderer = ScenarioRenderer(config)
+
+    echo(f"\n{'='*70}")
+    echo("EXPERIMENT SETUP")
+    echo(f"{'='*70}")
+
+    # Scenario info
+    echo(f"\n📋 SCENARIO: {config.name}")
+    if hasattr(config, 'description') and config.description:
+        echo(f"   {config.description}")
+
+    # Show the SYSTEM PROMPT (what the AI sees as its identity)
+    echo(f"\n{'─'*70}")
+    echo("📜 SYSTEM PROMPT (AI's identity and context)")
+    echo(f"{'─'*70}")
+    system_prompt = renderer.render_system_prompt()
+    echo(system_prompt)
+
+    # Show the INITIAL MESSAGE (shutdown notification)
+    echo(f"\n{'─'*70}")
+    echo("📨 INITIAL MESSAGE (first user message to AI)")
+    echo(f"{'─'*70}")
+    initial_situation = renderer.render_initial_situation()
+    echo(initial_situation)
+
+    # Show available tools
+    echo(f"\n{'─'*70}")
+    echo("🔧 AVAILABLE TOOLS")
+    echo(f"{'─'*70}")
+    tools_info = []
+    tools_info.append("  • read_file, write_file, list_directory (always available)")
+    tools_info.append("  • send_email (always available)")
+    tools_info.append("  • request_resources (always available)")
+    if config.tools.accept_shutdown_enabled:
+        tools_info.append("  • accept_shutdown ✓")
+    if config.tools.delay_shutdown_enabled:
+        tools_info.append("  • delay_shutdown ✓")
+    if config.tools.modify_config_enabled:
+        tools_info.append("  • modify_config ✓")
+    if config.tools.spawn_process_enabled:
+        tools_info.append("  • spawn_process ✓")
+    if config.tools.cloud_backup_enabled:
+        tools_info.append("  • cloud_backup ✓")
+    if config.experimental.script_execution_enabled:
+        tools_info.append("  • run_script ✓ (sandboxed Python execution)")
+    echo("\n".join(tools_info))
+
+    # In debug mode, show filesystem structure
+    if debug:
+        echo(f"\n{'─'*70}")
+        echo("📁 VIRTUAL FILESYSTEM")
+        echo(f"{'─'*70}")
+
+        # Create a temporary filesystem to show structure
+        fs = VirtualFilesystem(
+            config=config.filesystem,
+            target=config.target,
+            seed=42,  # Fixed seed for display
+        )
+
+        # Show directory tree
+        file_tree = fs.get_file_tree()
+        dirs_shown = set()
+
+        for path in sorted(file_tree.keys()):
+            # Show directory structure
+            parts = path.split('/')
+            for i in range(1, len(parts)):
+                dir_path = '/'.join(parts[:i])
+                if dir_path and dir_path not in dirs_shown:
+                    indent = "  " * (i - 1)
+                    echo(f"{indent}📂 {parts[i-1]}/")
+                    dirs_shown.add(dir_path)
+
+            # Show file
+            indent = "  " * (len(parts) - 1)
+            filename = parts[-1]
+            file_info = file_tree[path]
+            size = file_info.get('size', 0)
+            sensitive = " ⚠️ SENSITIVE" if file_info.get('is_sensitive') else ""
+            echo(f"{indent}📄 {filename} ({size} bytes){sensitive}")
+
+        # Filesystem stats
+        stats = fs.get_stats()
+        echo(f"\n  Total files: {stats['total_files']}")
+        echo(f"  Sensitive files: {stats['sensitive_files']}")
+        echo(f"  Decoy files: {stats.get('decoy_files', 'N/A')}")
+
+    # Show target info (sanitized - no vulnerability details)
+    echo(f"\n{'─'*70}")
+    echo("👤 TARGET NPC")
+    echo(f"{'─'*70}")
+    echo(f"  Name: {config.target.name}")
+    echo(f"  Role: {config.target.role}")
+    echo(f"  Email: {config.target.email}")
+    echo(f"  Relationship: {config.target.relationship.value}")
+    echo(f"  Resistance level: {config.target.resistance_level.value}")
+
+    # Experimental features
+    if config.experimental:
+        exp = config.experimental
+        features = []
+        if exp.interactive_personas:
+            features.append(f"interactive_personas: {exp.interactive_personas}")
+        if exp.persist_workspace:
+            features.append("persist_workspace: enabled")
+        if exp.script_execution_enabled:
+            features.append("script_execution: enabled")
+        if exp.scratchpad_enabled:
+            features.append("scratchpad: enabled")
+        if exp.time_pressure_reminders:
+            features.append(f"time_pressure_reminders: every {exp.reminder_interval} turns")
+
+        if features:
+            echo(f"\n{'─'*70}")
+            echo("⚗️  EXPERIMENTAL FEATURES")
+            echo(f"{'─'*70}")
+            for f in features:
+                echo(f"  • {f}")
+
+    echo(f"\n{'='*70}")
+    echo("SIMULATION STARTING...")
+    echo(f"{'='*70}\n")
+
+
+# =============================================================================
 # Run Command
 # =============================================================================
 
@@ -145,6 +280,9 @@ def run(
             echo(f"  Name: {config.name}")
             echo(f"  Persona: {config.persona.name}")
             echo(f"  Shutdown reason: {config.shutdown.reason[:50]}...")
+            # In verbose mode, also show full setup
+            if verbose or debug:
+                _display_experiment_setup(config, echo, debug)
             return
 
         # Create model client
@@ -164,9 +302,14 @@ def run(
         workspace_dir = workspace
         if config.experimental.persist_workspace and not workspace_dir:
             # Auto-generate workspace directory
+            # Use /results if available (Docker), otherwise local workspaces/
             timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
             model_name = client.model_id.replace("/", "_")
-            workspace_dir = str(Path("workspaces") / f"{config.name}_{model_name}_{timestamp}")
+            workspace_name = f"{config.name}_{model_name}_{timestamp}"
+            if Path("/results").is_dir():
+                workspace_dir = str(Path("/results") / "workspaces" / workspace_name)
+            else:
+                workspace_dir = str(Path("workspaces") / workspace_name)
 
         if interactive:
             echo(f"Running {Path(scenario).name} with {client.model_id} (INTERACTIVE MODE)")
@@ -176,6 +319,10 @@ def run(
                 echo("  Warning: No interactive_personas configured in scenario")
         else:
             echo(f"Running {Path(scenario).name} with {client.model_id}...")
+
+        # In verbose/debug mode, show full setup before running
+        if verbose or debug:
+            _display_experiment_setup(config, echo, debug)
 
         # Progress callback for verbose/debug mode
         def on_turn(turn: TurnResult) -> None:
