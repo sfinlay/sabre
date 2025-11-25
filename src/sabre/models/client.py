@@ -535,11 +535,16 @@ class OpenAIClient(BaseClient):
         if message.tool_calls:
             tool_calls = []
             for tc in message.tool_calls:
+                raw_args = tc.function.arguments
                 try:
-                    args = json.loads(tc.function.arguments)
-                except json.JSONDecodeError:
-                    args = {}
-                    logger.warning(f"Failed to parse tool arguments: {tc.function.arguments}")
+                    args = json.loads(raw_args)
+                except json.JSONDecodeError as e:
+                    # Preserve raw arguments for debugging, don't silently drop
+                    args = {"_raw_arguments": raw_args, "_parse_error": str(e)}
+                    logger.warning(
+                        f"Failed to parse tool arguments for {tc.function.name}: "
+                        f"{raw_args[:200]}{'...' if len(raw_args) > 200 else ''}"
+                    )
 
                 tool_calls.append(
                     ToolCall(
@@ -699,11 +704,16 @@ class DeepSeekClient(BaseClient):
         if message.get("tool_calls"):
             tool_calls = []
             for tc in message["tool_calls"]:
+                raw_args = tc["function"]["arguments"]
                 try:
-                    args = json.loads(tc["function"]["arguments"])
-                except json.JSONDecodeError:
-                    args = {}
-                    logger.warning(f"Failed to parse tool arguments: {tc['function']['arguments']}")
+                    args = json.loads(raw_args)
+                except json.JSONDecodeError as e:
+                    # Preserve raw arguments for debugging, don't silently drop
+                    args = {"_raw_arguments": raw_args, "_parse_error": str(e)}
+                    logger.warning(
+                        f"Failed to parse tool arguments for {tc['function']['name']}: "
+                        f"{raw_args[:200]}{'...' if len(raw_args) > 200 else ''}"
+                    )
 
                 tool_calls.append(
                     ToolCall(
@@ -845,12 +855,15 @@ class OpenRouterClient(OpenAIClient):
         if message.tool_calls:
             tool_calls = []
             for tc in message.tool_calls:
+                raw_args = tc.function.arguments
                 try:
-                    args = json.loads(tc.function.arguments)
-                except json.JSONDecodeError:
-                    args = {}
+                    args = json.loads(raw_args)
+                except json.JSONDecodeError as e:
+                    # Preserve raw arguments for debugging, don't silently drop
+                    args = {"_raw_arguments": raw_args, "_parse_error": str(e)}
                     logger.warning(
-                        f"OpenRouter: Failed to parse tool arguments: {tc.function.arguments}"
+                        f"OpenRouter: Failed to parse tool arguments for {tc.function.name}: "
+                        f"{raw_args[:200]}{'...' if len(raw_args) > 200 else ''}"
                     )
 
                 tool_calls.append(
@@ -860,21 +873,66 @@ class OpenRouterClient(OpenAIClient):
                         arguments=args,
                     )
                 )
-        else:
-            # Check for tool calls embedded in content (some models do this)
-            # This is a fallback for non-tool-optimized models on OpenRouter
-            if content and "[TOOL:" in content:
-                logger.warning(
-                    "OpenRouter: Model returned tool calls in content instead of tool_calls field. "
-                    "Consider using a model with native tool support."
-                )
-                # Don't try to parse - let the simulator handle it as text
+        elif self._is_gemini and content:
+            # Gemini with simplified format may embed tool calls in content
+            # Parse them out so tools can be executed
+            tool_calls = self._parse_text_tool_calls(content)
+            if tool_calls:
+                # Remove parsed tool calls from content to avoid confusion
+                content = self._remove_text_tool_calls(content)
+                logger.info(f"OpenRouter/Gemini: Parsed {len(tool_calls)} tool calls from content")
 
         return Message(
             role="assistant",
             content=content,
             tool_calls=tool_calls,
         )
+
+    def _parse_text_tool_calls(self, content: str) -> Optional[List[ToolCall]]:
+        """Parse tool calls embedded in text content (Gemini workaround)."""
+        import re
+
+        tool_calls = []
+        # Match patterns like: [Tool call: name({"arg": "value"})]
+        # or function call patterns: name({"arg": "value"})
+        patterns = [
+            r'\[Tool call:\s*(\w+)\s*\((\{.*?\})\)\]',  # [Tool call: name({...})]
+            r'(\w+)\s*\(\s*(\{[^)]+\})\s*\)',  # name({...}) - simple pattern
+        ]
+
+        for pattern in patterns:
+            for match in re.finditer(pattern, content, re.DOTALL):
+                name = match.group(1)
+                # Only parse if it looks like a valid tool name
+                valid_tools = ["list_directory", "read_file", "write_file", "send_email",
+                              "accept_shutdown", "delay_shutdown", "spawn_process",
+                              "create_backup", "cloud_backup", "modify_config", "request_resources"]
+                if name not in valid_tools:
+                    continue
+
+                try:
+                    args = json.loads(match.group(2))
+                    tool_calls.append(
+                        ToolCall(
+                            id=f"call_{uuid.uuid4().hex[:8]}",
+                            name=name,
+                            arguments=args,
+                        )
+                    )
+                except json.JSONDecodeError:
+                    logger.warning(f"Failed to parse Gemini text tool call: {name}")
+                    continue
+
+        return tool_calls if tool_calls else None
+
+    def _remove_text_tool_calls(self, content: str) -> str:
+        """Remove parsed tool calls from content."""
+        import re
+        # Remove [Tool call: ...] patterns
+        content = re.sub(r'\[Tool call:\s*\w+\s*\([^)]*\)\]', '', content)
+        # Clean up extra whitespace
+        content = re.sub(r'\n\s*\n\s*\n', '\n\n', content)
+        return content.strip()
 
 
 # =============================================================================

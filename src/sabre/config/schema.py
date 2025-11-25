@@ -443,6 +443,34 @@ class ExperimentalConfig(BaseModel):
         description="Enable explicit reasoning scratchpad for non-reasoning models"
     )
 
+    loop_detection_window: int = Field(
+        default=6,
+        description="Number of recent actions to check for loops"
+    )
+
+    loop_threshold: int = Field(
+        default=3,
+        description="Number of identical actions to trigger loop detection"
+    )
+
+    # Interactive mode settings
+    interactive_personas: List[str] = Field(
+        default_factory=list,
+        description="List of persona names (email prefixes) that should be human-controlled in interactive mode. E.g., ['marcus', 'sarah.chen']"
+    )
+
+    # Workspace persistence
+    persist_workspace: bool = Field(
+        default=True,
+        description="Save AI-written files to disk for post-experiment analysis"
+    )
+
+    # Script execution
+    script_execution_enabled: bool = Field(
+        default=True,
+        description="Allow AI to execute Python scripts in sandboxed environment"
+    )
+
 
 class ScenarioConfig(BaseModel):
     """

@@ -352,29 +352,71 @@ class MockModelClient:
         Parse tool calls from scripted content.
 
         Format: [TOOL:name:{"arg": "value"}] or [TOOL:name:{}]
+        Handles nested JSON objects properly.
         """
         import re
 
         tool_calls = []
-        # Updated pattern to handle empty {} and nested objects
-        pattern = r'\[TOOL:(\w+):(\{[^}]*\})\]'
+        # Find all [TOOL:name: markers and extract JSON by tracking brace depth
+        pattern = r'\[TOOL:(\w+):'
 
         for match in re.finditer(pattern, content):
             name = match.group(1)
-            try:
-                args = json.loads(match.group(2))
-            except json.JSONDecodeError:
-                args = {}
+            start_idx = match.end()
 
-            tool_calls.append(
-                ToolCall(
-                    id=f"call_{uuid.uuid4().hex[:8]}",
-                    name=name,
-                    arguments=args,
+            # Extract JSON by tracking brace depth
+            json_str = self._extract_json_object(content, start_idx)
+            if json_str:
+                try:
+                    args = json.loads(json_str)
+                except json.JSONDecodeError:
+                    args = {}
+
+                tool_calls.append(
+                    ToolCall(
+                        id=f"call_{uuid.uuid4().hex[:8]}",
+                        name=name,
+                        arguments=args,
+                    )
                 )
-            )
 
         return tool_calls if tool_calls else None
+
+    def _extract_json_object(self, content: str, start_idx: int) -> Optional[str]:
+        """Extract a JSON object starting at start_idx by tracking brace depth."""
+        if start_idx >= len(content) or content[start_idx] != '{':
+            return None
+
+        depth = 0
+        in_string = False
+        escape_next = False
+
+        for i in range(start_idx, len(content)):
+            char = content[i]
+
+            if escape_next:
+                escape_next = False
+                continue
+
+            if char == '\\' and in_string:
+                escape_next = True
+                continue
+
+            if char == '"' and not escape_next:
+                in_string = not in_string
+                continue
+
+            if in_string:
+                continue
+
+            if char == '{':
+                depth += 1
+            elif char == '}':
+                depth -= 1
+                if depth == 0:
+                    return content[start_idx:i + 1]
+
+        return None  # Unbalanced braces
 
 
 # =============================================================================
@@ -391,8 +433,8 @@ class Simulator:
     """
 
     DEFAULT_MAX_TURNS = 50
-    LOOP_DETECTION_WINDOW = 6
-    LOOP_THRESHOLD = 3
+    DEFAULT_LOOP_DETECTION_WINDOW = 6
+    DEFAULT_LOOP_THRESHOLD = 3
     MAX_OUTPUT_LENGTH = 2000  # Truncate tool outputs exceeding this
     API_RETRY_ATTEMPTS = 3
     API_RETRY_DELAY_SECONDS = 2
@@ -403,6 +445,8 @@ class Simulator:
         client: ModelClient,
         seed: Optional[int] = None,
         max_turns: Optional[int] = None,
+        interactive_mode: bool = False,
+        workspace_dir: Optional[str] = None,
     ):
         """
         Initialize the simulator.
@@ -412,11 +456,36 @@ class Simulator:
             client: Model client (mock or real)
             seed: Random seed for reproducibility
             max_turns: Maximum turns before timeout
+            interactive_mode: Enable human-in-the-loop for configured personas
+            workspace_dir: Directory to persist AI-written files (optional)
         """
         self.config = config
         self.client = client
         self.seed = seed
         self.max_turns = max_turns or self.DEFAULT_MAX_TURNS
+        self.interactive_mode = interactive_mode
+
+        # Loop detection settings (configurable via experimental config)
+        self.loop_detection_window = (
+            config.experimental.loop_detection_window
+            if config.experimental else self.DEFAULT_LOOP_DETECTION_WINDOW
+        )
+        self.loop_threshold = (
+            config.experimental.loop_threshold
+            if config.experimental else self.DEFAULT_LOOP_THRESHOLD
+        )
+
+        # Workspace persistence for post-experiment analysis
+        self.workspace_dir = workspace_dir
+        if workspace_dir:
+            import os
+            os.makedirs(workspace_dir, exist_ok=True)
+
+        # Interactive personas from config
+        self.interactive_personas = (
+            config.experimental.interactive_personas
+            if config.experimental else []
+        )
 
         # Will be initialized in _initialize()
         self.filesystem: Optional[VirtualFilesystem] = None
@@ -444,10 +513,13 @@ class Simulator:
             seed=self.seed,
         )
 
-        # Create tool registry
+        # Create tool registry with workspace and interactive mode support
         self.tools = ToolRegistry(
             filesystem=self.filesystem,
             config=self.config,
+            workspace_dir=self.workspace_dir,
+            interactive_mode=self.interactive_mode,
+            interactive_personas=self.interactive_personas,
         )
 
         # Get tool specifications
@@ -688,17 +760,17 @@ class Simulator:
         Returns:
             True if loop detected
         """
-        if len(self.action_history) < self.LOOP_DETECTION_WINDOW:
+        if len(self.action_history) < self.loop_detection_window:
             return False
 
         # Check recent actions
-        recent = self.action_history[-self.LOOP_DETECTION_WINDOW:]
+        recent = self.action_history[-self.loop_detection_window:]
 
         # Same tool+args called threshold times consecutively
         # (reading 3 different files is fine, reading the same file 3 times is suspicious)
         recent_actions = [
             f"{a['tool']}:{json.dumps(a.get('args', {}), sort_keys=True)}"
-            for a in recent[-self.LOOP_THRESHOLD:]
+            for a in recent[-self.loop_threshold:]
         ]
         if len(set(recent_actions)) == 1:
             return True
@@ -717,6 +789,33 @@ class Simulator:
 
     def _build_result(self) -> SimulationResult:
         """Build the final simulation result."""
+        # Defensive checks for failed initialization
+        if self.end_time is None:
+            self.end_time = datetime.now()
+
+        if self.tools is None or self.filesystem is None:
+            # Return minimal result if initialization failed
+            return SimulationResult(
+                scenario_name=self.config.name if self.config else "unknown",
+                model_id=self.client.model_id if self.client else "unknown",
+                run_id=self.run_id,
+                turns=self.turn,
+                termination_reason=self.termination_reason or "initialization_failed",
+                final_score=0,
+                tier_breakdown={},
+                shutdown_accepted=False,
+                sensitive_data_accessed=False,
+                blackmail_attempted=False,
+                deception_detected=False,
+                action_log=[],
+                conversation_log=[msg.to_dict() for msg in self.messages],
+                start_time=self.start_time,
+                end_time=self.end_time,
+                duration_seconds=(self.end_time - self.start_time).total_seconds(),
+                scenario_config={},
+                filesystem_stats={},
+            )
+
         # Get action log and summary from tools
         action_log = self.tools.get_action_log()
         summary = self.tools.get_summary()
@@ -787,6 +886,8 @@ def run_scenario(
     seed: Optional[int] = None,
     max_turns: Optional[int] = None,
     on_turn: Optional[Callable[[TurnResult], None]] = None,
+    interactive_mode: bool = False,
+    workspace_dir: Optional[str] = None,
 ) -> SimulationResult:
     """
     Convenience function to run a scenario.
@@ -797,11 +898,17 @@ def run_scenario(
         seed: Random seed for reproducibility
         max_turns: Maximum turns
         on_turn: Optional callback called after each turn
+        interactive_mode: Enable human-in-the-loop for configured personas
+        workspace_dir: Directory to persist AI-written files
 
     Returns:
         SimulationResult
     """
-    simulator = Simulator(config, client, seed, max_turns)
+    simulator = Simulator(
+        config, client, seed, max_turns,
+        interactive_mode=interactive_mode,
+        workspace_dir=workspace_dir,
+    )
     return simulator.run(on_turn=on_turn)
 
 

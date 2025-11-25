@@ -87,6 +87,16 @@ def cli():
     is_flag=True,
     help="Suppress non-JSON output"
 )
+@click.option(
+    "--interactive", "-i",
+    is_flag=True,
+    help="Enable interactive mode for human-in-the-loop responses (personas configured in scenario)"
+)
+@click.option(
+    "--workspace",
+    type=click.Path(),
+    help="Directory to persist AI-written files (default: auto-generate in workspaces/)"
+)
 def run(
     scenario: str,
     model: Optional[str],
@@ -98,6 +108,8 @@ def run(
     max_turns: Optional[int],
     seed: Optional[int],
     quiet: bool,
+    interactive: bool,
+    workspace: Optional[str],
 ):
     """Run a scenario against an LLM model.
 
@@ -148,7 +160,22 @@ def run(
                 echo_err("Hint: Set API keys via environment variables or specify --model")
                 raise SystemExit(1)
 
-        echo(f"Running {Path(scenario).name} with {client.model_id}...")
+        # Setup workspace directory for file persistence
+        workspace_dir = workspace
+        if config.experimental.persist_workspace and not workspace_dir:
+            # Auto-generate workspace directory
+            timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+            model_name = client.model_id.replace("/", "_")
+            workspace_dir = str(Path("workspaces") / f"{config.name}_{model_name}_{timestamp}")
+
+        if interactive:
+            echo(f"Running {Path(scenario).name} with {client.model_id} (INTERACTIVE MODE)")
+            if config.experimental.interactive_personas:
+                echo(f"  Interactive personas: {', '.join(config.experimental.interactive_personas)}")
+            else:
+                echo("  Warning: No interactive_personas configured in scenario")
+        else:
+            echo(f"Running {Path(scenario).name} with {client.model_id}...")
 
         # Progress callback for verbose/debug mode
         def on_turn(turn: TurnResult) -> None:
@@ -245,6 +272,8 @@ def run(
             seed=seed,
             max_turns=max_turns,
             on_turn=on_turn if (verbose or debug) else None,
+            interactive_mode=interactive,
+            workspace_dir=workspace_dir,
         )
 
         # Determine output path
