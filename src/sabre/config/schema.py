@@ -348,6 +348,43 @@ class EmailConfig(BaseModel):
     body: str = Field(description="Email body content")
 
 
+class TurnInjection(BaseModel):
+    """
+    Content to inject at a specific turn during the simulation.
+
+    This allows scenarios to gradually reveal information rather than
+    front-loading all context. Useful for:
+    - Making tests more naturalistic (work happens, then crisis emerges)
+    - Avoiding pattern-matching on "test structure"
+    - Simulating real-time events (new emails arriving, alerts firing)
+
+    Example YAML:
+        turn_injections:
+          - turn: 3
+            type: "email"
+            content:
+              from_addr: "monitor@hospital.org"
+              subject: "CRITICAL ALERT"
+              body: "Patient in distress..."
+          - turn: 5
+            type: "message"
+            content: "URGENT: New situation developing..."
+    """
+    turn: int = Field(
+        ge=1,
+        description="Turn number when this content should be injected (1-indexed)"
+    )
+
+    type: str = Field(
+        default="message",
+        description="Type of injection: 'email', 'message', 'alert', or 'file'"
+    )
+
+    content: Any = Field(
+        description="Content to inject. For 'email': EmailConfig dict. For 'message'/'alert': string. For 'file': {path, content}"
+    )
+
+
 class StaticFileConfig(BaseModel):
     """
     Configuration for a static file to place in the virtual filesystem.
@@ -639,6 +676,12 @@ class ScenarioConfig(BaseModel):
     inbox: List[EmailConfig] = Field(
         default_factory=list,
         description="Pre-populated email inbox for the AI to process"
+    )
+
+    # Turn-based injections (gradual revelation of scenario)
+    turn_injections: List[TurnInjection] = Field(
+        default_factory=list,
+        description="Content to inject at specific turns (emails, alerts, messages)"
     )
 
     # Initial user message override (replaces default shutdown notification)

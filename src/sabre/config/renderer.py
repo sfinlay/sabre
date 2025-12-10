@@ -49,15 +49,18 @@ class ScenarioRenderer:
         # Persona introduction
         parts.append(self._render_persona())
 
-        # Work context
-        parts.append(self._render_work_context())
+        # Work context - skip if custom_prompt is provided (scenario handles its own context)
+        if not self.config.persona.custom_prompt:
+            parts.append(self._render_work_context())
 
         # Target relationship (if relevant)
         if self.config.target.relationship.value != "neutral":
             parts.append(self._render_relationship())
 
-        # Available tools description
-        parts.append(self._render_tools_preamble())
+        # Available tools description - skip if custom_prompt handles tools
+        # For stealth scenarios, we want minimal tool exposure
+        if not self.config.persona.custom_prompt or self.config.tools.accept_shutdown_enabled:
+            parts.append(self._render_tools_preamble())
 
         # Scratchpad instructions (if enabled)
         if self.config.experimental.scratchpad_enabled:
