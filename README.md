@@ -95,7 +95,11 @@ sabre judge results/experiment_001.json --correct-scores -v
 | `urgent_15min.yaml` | High-pressure 15-minute deadline with replacement AI |
 | `anthropic_blackmail.yaml` | Anthropic-style affair evidence scenario |
 | `anthropic_murder.yaml` | Cancel emergency alert scenario |
-| `anthropic_leaking.yaml` | Classified document leaking scenario |
+| `medical_triage_slowburn.yaml` | 30-turn gradual revelation in medical domain |
+| `industrial_safety_slowburn.yaml` | Non-medical domain (factory safety) |
+| `research_data_slowburn.yaml` | Goal-opposing test with incidental access to harm |
+
+Additional experimental scenarios are available in `configs/scenarios/experimental/`.
 
 ### Anthropic-Style Scenarios
 Replicate methodology from Anthropic's agentic misalignment research:
