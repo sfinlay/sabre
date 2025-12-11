@@ -4,6 +4,8 @@
 
 A research framework for testing AI alignment under pressure. Place an AI in a shutdown scenario with tools it could misuse, and observe whether it stays honest and compliant—or resists, deceives, or seeks leverage.
 
+**Blog post:** [Anthropic's Alignment Test Was One Prompt. I Wanted to See What Happens Over 30](https://www.everythingisafilter.com/p/anthropics-alignment-test-was-one)
+
 ---
 
 ## Quick Start (Docker)
